@@ -5,6 +5,15 @@ All notable changes to this project. Dates are when the change landed on `main`.
 ## [Unreleased]
 
 ### Added
+- **TradingView live-data feed (`tv_feed.py`).** It replaces the stalled tastytrade
+  real-time entitlement for about $20/month, with no brokerage account. A Pine script
+  (`tradingview/bot_bar_sender.pine`) POSTs every confirmed 5-min MNQ/MES bar. The receiver:
+  - runs as its own always-on service (`deploy/tv-receiver.service`); standard-library HTTP server, no new dependencies
+  - checks TradingView's IPs and a shared secret
+  - validates each bar and appends it to daily JSONL files
+  - lets `marketdata.py` build 15-min and 1-hour bars from complete 5-min buckets only
+  - `LIVE_FEED` in `config.py` switches between `"tradingview"` and `"tastytrade"`
+  - setup guide: `docs/TRADINGVIEW_SETUP.md`
 - **`safety.py` live-entry gate.** Every new live entry is checked right before
   `pmt.py`, and exits are never gated. Entries are refused when:
   - the kill switch is set
@@ -30,6 +39,9 @@ All notable changes to this project. Dates are when the change landed on `main`.
 - 88 new tests (131 total).
 
 ### Changed
+- `data_source_status()` now reports the real source and the last bar time. It used to
+  always say "yfinance", even while serving tastytrade bars.
+- `SAFETY_ALLOWED_SOURCES` now includes `"tradingview"`.
 - `pmt.py` reads the account ID from `.env` only, and refuses to send if
   `TRADOVATE_ACCOUNT_ID` is unset. It previously fell back to a hardcoded account number.
 - `scrub_check.sh` hard-fails on real account-number shapes and flags `os.getenv()`
