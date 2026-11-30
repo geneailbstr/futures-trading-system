@@ -202,6 +202,18 @@ def _note_bars(symbol, timeframe, df, source):
         print(f"   ⚠️ feed guard update failed for {symbol}: {e}")
 
 
+def _get_bars_tradingview(symbol, timeframe, count):
+    """Bars pushed by TradingView alerts and saved by tv_feed.py."""
+    try:
+        import tv_feed
+        store = tv_feed.BarStore(config.TV_BAR_DIR)
+        return tv_feed.get_frame(store, symbol, timeframe, count,
+                                 days=getattr(config, "TV_LOOKBACK_DAYS", 5))
+    except Exception as e:
+        print(f"   ⚠️ TradingView bar store error for {symbol}: {e}")
+        return None
+
+
 def get_bars(symbol, timeframe="5min", count=100):
     """
     Get OHLCV bars with automatic failover across sources.
@@ -241,7 +253,22 @@ def get_bars(symbol, timeframe="5min", count=100):
         _use_real = (not _cfg.SIMULATION_MODE) or getattr(_cfg, 'USE_REAL_DATA', False)
     except Exception:
         _use_real = False
-    if _use_real and symbol in ('MNQ', 'MES') and timeframe in ('5min', '15min', '1hour', '1day'):
+    _feed = getattr(_cfg, 'LIVE_FEED', 'tastytrade') if _use_real else None
+    if _feed == 'tradingview' and symbol in ('MNQ', 'MES') and timeframe in ('5min', '15min', '1hour'):
+        _df = _get_bars_tradingview(symbol, timeframe, count)
+        if _df is not None and len(_df) >= min_rows:
+            _cache[key] = (now, _df)
+            _note_bars(symbol, timeframe, _df, "tradingview")
+            return _df
+        print(f'   ⚠️ TradingView bars insufficient for {symbol} {timeframe} '
+              f'({0 if _df is None else len(_df)}/{min_rows}) — is tv_feed.py running '
+              f'and are both alerts active?')
+        if not _cfg.SIMULATION_MODE:
+            raise RuntimeError(
+                f'LIVE MODE: real futures data unavailable for {symbol} — '
+                f'refusing to fall back to proxy prices')
+        # Observe mode: fall through to proxy below so the bot keeps running.
+    elif _feed == 'tastytrade' and symbol in ('MNQ', 'MES') and timeframe in ('5min', '15min', '1hour', '1day'):
         try:
             import tt_marketdata
             _df = tt_marketdata.get_bars_tastytrade(symbol, timeframe, count)
@@ -557,11 +584,24 @@ def get_quote(symbol):
 
 
 def data_source_status():
-    """Returns which source is the current PRIMARY for intraday data, for logging/reports"""
-    if not DATABENTO_KEY:
-        primary = "yfinance (QQQ/SPY proxy)"
+    """Which source is PRIMARY for intraday data, for logging/reports.
+    (Previously always said "yfinance" even while serving tastytrade bars.)"""
+    use_real = (not config.SIMULATION_MODE) or getattr(config, "USE_REAL_DATA", False)
+    feed = getattr(config, "LIVE_FEED", "tastytrade")
+    if use_real and feed == "tradingview":
+        try:
+            import tv_feed
+            last = tv_feed.BarStore(config.TV_BAR_DIR).last_bar_times(tuple(config.INSTRUMENTS))
+            seen = ", ".join(f"{k} {v or 'none yet'}" for k, v in last.items())
+        except Exception as e:
+            seen = f"store unreadable: {e}"
+        primary = f"TradingView webhook bars (last: {seen})"
+    elif use_real:
+        primary = "tastytrade DXLink"
     else:
-        primary = "yfinance (QQQ/SPY proxy) — Databento Historical kept only for daily levels"
+        primary = "yfinance (QQQ/SPY proxy)"
+    if use_real:
+        primary += " — proxies are observe-only fallbacks"
     return primary
 
 

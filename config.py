@@ -175,6 +175,19 @@ SIMULATION_MODE = True
 # In live mode (SIMULATION_MODE=False) real data is always used
 # regardless of this flag.
 USE_REAL_DATA = True   # True = paper trading with realistic costs, no real orders
+
+# Which real-time feed USE_REAL_DATA / live mode reads:
+#   "tradingview" — bars pushed by TradingView alerts to tv_feed.py (see
+#                   docs/TRADINGVIEW_SETUP.md). ~$20/mo, no brokerage account.
+#   "tastytrade"  — DXLink via tt_marketdata.py (needs a funded tastytrade
+#                   account for real-time entitlement).
+LIVE_FEED = "tradingview"
+
+# TradingView receiver (tv_feed.py runs as its own always-on service)
+TV_WEBHOOK_SECRET = os.getenv("TV_WEBHOOK_SECRET")       # shared with the Pine alert
+TV_WEBHOOK_PORT   = int(os.getenv("TV_WEBHOOK_PORT", "80"))  # TradingView only sends to 80/443
+TV_BAR_DIR        = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tv_bars")
+TV_LOOKBACK_DAYS  = 5   # files read per request; covers weekends and a holiday
 ACCOUNT_PLAN    = "FLEX" # "FLEX" or "RAPID" — determines which rule set the simulator uses
 
 # ─────────────────────────────────────────
@@ -217,7 +230,7 @@ SAFETY_SL_MODE = "unverified"
 # hit. Total stop risk sent per day stays under the daily loss limit ($500).
 SAFETY_DAILY_LOSS_BUDGET = ACCOUNT_SIZE * DAILY_LOSS_LIMIT
 SAFETY_MAX_TOTAL_MICROS = 20             # Flex & Builder 25K: 2 minis / 20 micros
-SAFETY_ALLOWED_SOURCES = ["dxlink"]      # proxy data (yfinance etc.) is observe-only
+SAFETY_ALLOWED_SOURCES = ["dxlink", "tradingview"]  # proxy data (yfinance etc.) is observe-only
 SAFETY_MAX_BAR_LAG_SECONDS = 90          # newest closed 5-min bar may be ≤ 5m + 90s old
 # tastytrade bars are fetched per call (no persistent socket), so there is no
 # message stream to watch for gaps.

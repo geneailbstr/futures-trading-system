@@ -1,0 +1,23 @@
+// Sends each confirmed 5-minute bar to the bot's receiver (tv_feed.py) as JSON.
+// One alert per chart: MNQ1! and MES1!, 5-minute timeframe.
+// Alert setup: Condition = "Bot bar sender", "Any alert() function call",
+//              Webhook URL = http://<your VPS IP>/tv
+// Setup guide: docs/TRADINGVIEW_SETUP.md
+//@version=6
+indicator("Bot bar sender", overlay = true)
+
+secret = input.string("", "Webhook secret", tooltip = "Must match TV_WEBHOOK_SECRET in the VPS .env")
+
+num(x) => str.tostring(x, "#.##########")
+
+if barstate.isconfirmed and barstate.isrealtime
+    msg = '{"secret":"' + secret + '"' +
+          ',"symbol":"' + syminfo.ticker + '"' +
+          ',"tf":"' + timeframe.period + '"' +
+          ',"time":' + str.tostring(time, "#") +
+          ',"open":' + num(open) +
+          ',"high":' + num(high) +
+          ',"low":' + num(low) +
+          ',"close":' + num(close) +
+          ',"volume":' + num(volume) + '}'
+    alert(msg, alert.freq_once_per_bar_close)
