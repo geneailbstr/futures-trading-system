@@ -1,0 +1,16 @@
+# systemd unit for the TradingView bar receiver (tv_feed.py).
+# Runs 24/7, independent of bot.py, so bars keep arriving overnight and
+# across bot restarts. Install: see docs/TRADINGVIEW_SETUP.md, step 2.
+[Unit]
+Description=TradingView webhook bar receiver for the futures bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/root/trading-bot
+ExecStart=/root/botenv/bin/python -u tv_feed.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
