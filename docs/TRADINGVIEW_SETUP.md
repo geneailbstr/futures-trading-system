@@ -1,8 +1,9 @@
 # TradingView live-data setup
 
 The bot gets real-time MNQ/MES 5-minute bars by having TradingView send each
-finished bar to a small receiver (`tv_feed.py`) on the VPS. This replaces the
-tastytrade DXLink feed (`LIVE_FEED = "tradingview"` in `config.py`).
+finished bar to a small receiver (`tv_feed.py`) on the VPS. It's the backup to the
+tastytrade DXLink feed. tastytrade is the default; set `LIVE_FEED = "tradingview"`
+in `config.py` to use this instead.
 
 ```
 TradingView alert (5-min bar close) ──POST /tv──▶ tv_feed.py (VPS, port 80)
@@ -109,4 +110,4 @@ of bars before signals appear.
   entries until the next bar arrives.
 - **Contract roll:** `MNQ1!` / `MES1!` roll automatically on TradingView's
   schedule. Expect a small price jump on roll day (mid-Mar/Jun/Sep/Dec).
-- **Switching back to tastytrade:** set `LIVE_FEED = "tastytrade"` in `config.py`.
+- **Switching back to tastytrade:** set `LIVE_FEED = "tastytrade"` (the default) in `config.py`.

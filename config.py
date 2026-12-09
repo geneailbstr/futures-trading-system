@@ -177,11 +177,11 @@ SIMULATION_MODE = True
 USE_REAL_DATA = True   # True = paper trading with realistic costs, no real orders
 
 # Which real-time feed USE_REAL_DATA / live mode reads:
+#   "tastytrade"  — DXLink via tt_marketdata.py (default). Needs a funded
+#                   tastytrade account for real-time entitlement ("api").
 #   "tradingview" — bars pushed by TradingView alerts to tv_feed.py (see
-#                   docs/TRADINGVIEW_SETUP.md). ~$20/mo, no brokerage account.
-#   "tastytrade"  — DXLink via tt_marketdata.py (needs a funded tastytrade
-#                   account for real-time entitlement).
-LIVE_FEED = "tradingview"
+#                   docs/TRADINGVIEW_SETUP.md). Backup: ~$20/mo, no brokerage.
+LIVE_FEED = "tastytrade"
 
 # TradingView receiver (tv_feed.py runs as its own always-on service)
 TV_WEBHOOK_SECRET = os.getenv("TV_WEBHOOK_SECRET")       # shared with the Pine alert

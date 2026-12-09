@@ -4,9 +4,24 @@ All notable changes to this project. Dates are when the change landed on `main`.
 
 ## [Unreleased]
 
+### Fixed
+- **Expired contract after a long run.** `tt_marketdata.py` looked up the front-month
+  contract once per process and kept it forever. The VPS bot, started in September, was
+  still requesting the expired September contract in December and getting 0 bars. The
+  contract is now looked up again each ET day, expired or closing-only contracts are
+  skipped, an empty result forces a fresh lookup, and a contract change is logged.
+- **Forming bar reached the strategy on the real-time feed.** The delayed feed sends the
+  in-progress candle as NaNs, which were already dropped. The real-time feed sends it with
+  values, so the newest 5-min bar could be minutes from closing. `_to_df` now drops any
+  intraday bar whose period hasn't ended. Signals act on closed bars only.
+
+### Changed
+- **tastytrade is the default feed again** (`LIVE_FEED = "tastytrade"`). The account is
+  funded and the entitlement reads `api` (real-time). TradingView stays as the coded backup.
+
 ### Added
-- **TradingView live-data feed (`tv_feed.py`).** It replaces the stalled tastytrade
-  real-time entitlement for about $20/month, with no brokerage account. A Pine script
+- **TradingView live-data feed (`tv_feed.py`).** A backup real-time source for about
+  $20/month with no brokerage account, built while the tastytrade entitlement was stalled. A Pine script
   (`tradingview/bot_bar_sender.pine`) POSTs every confirmed 5-min MNQ/MES bar. The receiver:
   - runs as its own always-on service (`deploy/tv-receiver.service`); standard-library HTTP server, no new dependencies
   - checks TradingView's IPs and a shared secret

@@ -14,9 +14,9 @@ by a hiring manager.
 ## Stack
 
 - Python 3.11+, no framework — plain modules, run from the command line
-- Market data: TradingView webhook bars received by `tv_feed.py` (default,
-  `LIVE_FEED = "tradingview"`); tastytrade / DXLink kept as an alternative
-  (needs a funded, futures-enabled account for real-time)
+- Market data: tastytrade / DXLink (default, `LIVE_FEED = "tastytrade"`; needs
+  a funded account for the real-time `api` entitlement). TradingView webhook
+  bars received by `tv_feed.py` are the coded backup
 - Order routing: PickMyTrade webhook -> Tradovate
 - State: local JSON files (`sim_state.json`), no database
 
@@ -64,10 +64,13 @@ by a hiring manager.
 - tastytrade OAuth bypasses the SDK deliberately and uses direct `httpx`
   calls. Do not "simplify" this back to the SDK.
 - Tokens are cached with a 12-minute TTL.
-- Front-month contract resolves automatically.
-- In-progress live candles produce NaNs — these are filtered, not
-  forward-filled. Resampled historical gaps ARE forward-filled. Keep these two
-  behaviors separate.
+- Front-month contract resolves automatically and is re-resolved each ET day
+  (expired contracts skipped). Never cache it for the life of the process.
+- The in-progress live candle is filtered, not forward-filled. The delayed
+  feed sends it as NaNs; the real-time feed sends it WITH values, so
+  `tt_marketdata._to_df` also drops any intraday bar whose period hasn't
+  ended. Strategy must only ever see closed bars. Resampled historical gaps
+  ARE forward-filled. Keep these two behaviors separate.
 - `USE_REAL_DATA` in `config.py` is the single switch between live and proxy
   data; `LIVE_FEED` picks which real-time feed.
 - TradingView feed: `tv_feed.py` runs as its own always-on service, separate

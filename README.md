@@ -109,7 +109,7 @@ Two independent flags stand between a signal and a real order. Both live in `con
 |---|---|---|
 | `SIMULATION_MODE` | `True` | Routes fills to `simulator.py`. No broker contact. |
 | `USE_REAL_DATA` | `True` | Pulls the real-time feed even while simulating. |
-| `LIVE_FEED` | `"tradingview"` | Which real-time feed: TradingView webhook bars or `"tastytrade"` DXLink. |
+| `LIVE_FEED` | `"tastytrade"` | Which real-time feed: tastytrade DXLink or `"tradingview"` webhook bars (backup). |
 | `PMT_TEMPLATE_VERIFIED` | `True` | Gate on `pmt.py` sends — code-level only, doesn't override `SIMULATION_MODE`. |
 
 The combination that matters is `SIMULATION_MODE = True` with `USE_REAL_DATA = True` —
@@ -216,8 +216,8 @@ daily report gets delivered regardless of mode.
 | `TRADOVATE_ACCOUNT_ID` | Live mode — no hardcoded fallback, `pmt.py` refuses to send without it | `pmt.py` |
 | `BOT_LIVE_HOST` | Live mode — hostname of the one machine allowed to send live orders | `safety.py` |
 | `PMT_DEMO_ACCOUNT_ID` | Only for `pmt_bracket_test.py` (must start with `DEMO`) | `pmt_bracket_test.py` |
-| `TV_WEBHOOK_SECRET` | Real-time data with `LIVE_FEED = "tradingview"` (the default) — shared with the TradingView alert, 16+ characters | `tv_feed.py` |
-| `TASTYTRADE_CLIENT_SECRET` / `TASTYTRADE_REFRESH_TOKEN` | Only if `LIVE_FEED = "tastytrade"` | `tt_marketdata.py` |
+| `TV_WEBHOOK_SECRET` | Only if `LIVE_FEED = "tradingview"` — shared with the TradingView alert, 16+ characters | `tv_feed.py` |
+| `TASTYTRADE_CLIENT_SECRET` / `TASTYTRADE_REFRESH_TOKEN` | Real-time data with `LIVE_FEED = "tastytrade"` (the default) | `tt_marketdata.py` |
 | `PICKMYTRADE_TOKEN` / `PICKMYTRADE_WEBHOOK` | Live mode only (`SIMULATION_MODE = False`) | `pmt.py` |
 | `DATABENTO_API_KEY` | Optional — enables the Databento proxy/live fallback tier | `marketdata.py` |
 | `FINNHUB_API_KEY` | Optional — enables the Finnhub proxy fallback tier | `marketdata.py` |
@@ -235,7 +235,7 @@ pip install -r requirements.txt
 pytest tests/ -v
 ```
 
-176 tests, none of which make an outside network call. CI runs them on every push and pull request
+193 tests, none of which make an outside network call. CI runs them on every push and pull request
 (Python 3.12 and 3.13), along with a dry run of `pmt_bracket_test.py` and `scrub_check.sh`
 across the full commit history.
 
@@ -248,6 +248,7 @@ across the full commit history.
 | `tests/test_pmt_bracket_test.py` | 16 | Demo-test verdict logic, account guard, a full scripted session |
 | `tests/test_tv_feed.py` | 37 | Webhook validation, bar store, resampling, a real HTTP receiver on a local port — replaying the recorded MNQ bars |
 | `tests/test_tv_marketdata.py` | 8 | `LIVE_FEED` routing, live-mode refusal of proxy data, stale TradingView bars blocking entries |
+| `tests/test_tt_marketdata.py` | 17 | tastytrade: forming bar dropped on the real-time feed, daily contract re-lookup, expired-contract skip and roll |
 
 **`tests/test_risk.py`** covers `RiskManager`'s position sizing and daily circuit breakers.
 Thresholds are read from `config.py` rather than hardcoded, so retuning risk parameters

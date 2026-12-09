@@ -45,9 +45,10 @@ def fake_proxy(*_args, **_kw):
                          "volume": 1.0}, index=idx.tz_localize(None))
 
 
-def test_tradingview_is_a_trusted_source_by_default():
+def test_both_real_feeds_are_trusted_and_tastytrade_is_default():
     assert "tradingview" in config.SAFETY_ALLOWED_SOURCES
-    assert config.LIVE_FEED == "tradingview"
+    assert "dxlink" in config.SAFETY_ALLOWED_SOURCES
+    assert config.LIVE_FEED == "tastytrade"
 
 
 def test_fresh_tradingview_bars_pass_the_gate(env):
