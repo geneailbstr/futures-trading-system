@@ -54,7 +54,7 @@ flowchart LR
 
     H -- limit hit --> X
     H -- sized --> I{SIMULATION_MODE}
-    I -- true --> J[simulator.py<br/>paper fill, MFFU rules modeled]
+    I -- true --> J[simulator.py<br/>paper position · exits on stop / target / 15:45]
     I -- false --> K{PMT_TEMPLATE_VERIFIED}
     K -- false --> X2[send blocked]
     K -- true --> S{safety.py gate<br/>kill switch · fresh real-time bars<br/>stop-risk budget · one live host}
@@ -89,7 +89,7 @@ directly.
 | `tt_marketdata.py` | tastytrade OAuth (direct `httpx`, not the SDK) + DXLink live feed: handshake, subscription, candle parsing |
 | `strategy.py` | Signal generation — EMA(9/21) crossover confirmed by RSI, VWAP position, and a rolling-median volume filter, across 5-min and 15-min timeframes |
 | `risk.py` | Position sizing (adaptive to win/loss streaks), daily circuit breakers, and the MFFU consistency look-back check |
-| `simulator.py` | Paper-fill engine used while `SIMULATION_MODE = True` — models slippage, commissions, and the full MFFU Flex/Rapid rule set (eval, funded, payout) |
+| `simulator.py` | Paper-trading engine used while `SIMULATION_MODE = True`. Signals open a position that later closed bars exit on stop, target or the 15:45 ET close (ambiguous bars count as stops). Models slippage, commissions and the MFFU rule set (eval, funded, payout) |
 | `pmt.py` | Builds and sends the PickMyTrade webhook payload; the actual order-routing path when `SIMULATION_MODE = False` |
 | `safety.py` | Last gate before any live entry: kill switch, stale/proxy-data guard, fill-blind stop-risk ledger, single-instance lock. Standard library only |
 | `pmt_bracket_test.py` | Guided Tradovate **demo** test that settles how PickMyTrade interprets `dollar_sl` and what a `close` alert does |
@@ -237,7 +237,7 @@ pip install -r requirements.txt
 pytest tests/ -v
 ```
 
-208 tests, none of which make an outside network call. CI runs them on every push and pull request
+231 tests, none of which make an outside network call. CI runs them on every push and pull request
 (Python 3.12 and 3.13), along with a dry run of `pmt_bracket_test.py` and `scrub_check.sh`
 across the full commit history.
 
@@ -250,6 +250,7 @@ across the full commit history.
 | `tests/test_pmt_bracket_test.py` | 16 | Demo-test verdict logic, account guard, a full scripted session |
 | `tests/test_tv_feed.py` | 37 | Webhook validation, bar store, resampling, a real HTTP receiver on a local port — replaying the recorded MNQ bars |
 | `tests/test_tv_marketdata.py` | 8 | `LIVE_FEED` routing, live-mode refusal of proxy data, stale TradingView bars blocking entries |
+| `tests/test_simulator_exits.py` | 23 | Sim exits: stop, target, same-bar ambiguity, gaps, EOD/kill-switch close, restart, replay of the recorded session |
 | `tests/test_schedule_tz.py` | 3 | Pre-market, 15:45 force-close and report pinned to US/Eastern whatever the host clock |
 | `tests/test_cooldown.py` | 5 | Per-symbol 30-min cooldown in the live loop (orders stubbed): repeat skipped, failed send doesn't start it |
 | `tests/test_tt_marketdata.py` | 17 | tastytrade: forming bar dropped on the real-time feed, daily contract re-lookup, expired-contract skip and roll |
@@ -342,6 +343,16 @@ the repo now with tests, and the deploy runbook diffs before it copies.
 The `schedule` library fires at host local time, and the server runs on UTC, so the "3:45 pm ET"
 force-close was actually firing at 10:45 am ET and the afternoon session never traded. Daily
 jobs are now pinned to `America/New_York`, and the tests run under several host time zones.
+
+**A simulator that couldn't lose.**
+For months the paper-trading engine booked every trade at its profit target the instant the
+signal fired. It had no stop-loss path at all, so a long string of simulated wins meant
+nothing. Now a signal opens a paper position, and each later closed 5-minute bar decides the
+exit: stop, target, or the 3:45 pm ET force-close. When a single bar touches both the stop and
+the target, the simulator can't know which came first, so it assumes the stop. A gap past the
+stop fills at the open, not at the stop price. Replaying the recorded session shows why it
+mattered: the real Buy signal in that recording runs into its stop, a trade the old simulator
+would have scored as a win.
 
 **Crash recovery.**
 An early version lost position state on a mid-session restart. State now persists after every

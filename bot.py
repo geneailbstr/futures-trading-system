@@ -222,12 +222,14 @@ def trading_loop():
 
     # Scan instruments using free market data
     signals = {}
+    bars_5 = {}
     for symbol in config.INSTRUMENTS:
         try:
             df_5min  = marketdata.get_bars(symbol, "5min",  50)
             df_15min = marketdata.get_bars(symbol, "15min", 50)
             if df_5min is None or df_15min is None:
                 continue
+            bars_5[symbol] = df_5min
             signal = strategy.generate_signal(df_5min, df_15min, symbol, prev_high, prev_low)
             signals[symbol] = signal
         except Exception as e:
@@ -301,18 +303,19 @@ def trading_loop():
             if not decision:
                 # Observe mode keeps trading on proxy data; log what LIVE would refuse.
                 print(f"   SAFETY (observe): live mode would block {symbol} — {decision}")
-            # Simulate the trade with realistic costs, exit at target1 for now.
-            # Pass target2 as the peak estimate — price plausibly traded through
-            # there before settling at target1, which is what actually drives
-            # Rapid's true intraday HWM/floor, not just the realized exit.
-            sim.record_trade(
+            if sim.has_position(symbol):
+                print(f"   SIM: {symbol} position still open — skipping new entry")
+                continue
+            # Open a sim position; sim_manage_positions() exits it on stop,
+            # target1 (the same target PMT gets as dollar_tp) or the 15:45 close.
+            sim.open_position(
                 symbol      = symbol,
                 direction   = signal["direction"],
                 signal_entry= signal["entry"],
-                exit_price  = signal["target1"],
+                stop        = signal["stop"],
+                target      = signal["target1"],
                 quantity    = contracts,
-                exit_reason = "target",
-                peak_price  = signal["target2"]
+                entry_after = _bar_close_epoch(bars_5.get(symbol)),
             )
         else:
             if not decision:
@@ -331,6 +334,37 @@ def trading_loop():
             if success:
                 _last_trade_time[symbol] = _time.time()
             logger.print_status(risk_manager, market_regime, restriction)
+
+
+def _bar_close_epoch(df, bar_seconds=300):
+    """Epoch second the newest bar in df closed (its start + one bar).
+    Naive indexes are UTC, as tt_marketdata builds them."""
+    if df is None or len(df) == 0:
+        return time.time()
+    ts = df.index[-1]
+    ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts
+    return ts.timestamp() + bar_seconds
+
+
+def sim_manage_positions():
+    """SIM: resolve open simulated positions against new closed 5-min bars.
+    Runs every minute, inside or outside the entry windows, until the EOD close."""
+    if not config.SIMULATION_MODE or sim is None:
+        return
+    for symbol in sim.open_symbols():
+        try:
+            sim.update_position(symbol, marketdata.get_bars(symbol, "5min", 50))
+        except Exception as e:
+            print(f"Warning: SIM position update failed for {symbol}: {e}")
+
+
+def _sim_close_all(reason):
+    """SIM: settle anything the latest bars already decided, then market-close the rest."""
+    if sim is None:
+        return
+    sim_manage_positions()
+    for symbol in sim.open_symbols():
+        sim.close_position(symbol, reason=reason)
 
 
 def _sim_position_size(symbol, signal, regime, news_factor, is_monday, is_opex):
@@ -406,6 +440,8 @@ def end_of_day():
 
     if not config.SIMULATION_MODE:
         _close_all_and_book("EOD")
+    else:
+        _sim_close_all("eod")
 
     session_active = False
     time.sleep(5)
@@ -462,7 +498,10 @@ def _close_all_and_book(reason):
 def _safety_close(symbol):
     """send_close for the kill switch. Raises on failure so the alert says FAILED."""
     if config.SIMULATION_MODE:
-        print(f"   SIM: kill switch would close {symbol}")
+        if sim is not None and sim.has_position(symbol):
+            sim.close_position(symbol, reason="kill switch")
+        else:
+            print(f"   SIM: kill switch — no open {symbol} sim position")
         return
     if not pmt.close_position(symbol):
         raise RuntimeError("pmt.close_position returned False")
@@ -498,12 +537,15 @@ def setup_schedule():
         getattr(schedule.every(), day).at("16:05", SCHEDULE_TZ).do(send_report)
 
     schedule.every(60).seconds.do(trading_loop)
+    schedule.every(60).seconds.do(sim_manage_positions)
     schedule.every(15).seconds.do(safety_poll)
     schedule.every(5).minutes.do(health_check)
 
     print("Schedule configured:")
     print("  Pre-market:  06:00 ET weekdays")
     print("  Trading:     Every 60 seconds")
+    if config.SIMULATION_MODE:
+        print("  SIM exits:   stop / target / 15:45 close, checked every 60 seconds")
     print("  EOD close:   15:45 ET weekdays")
     print("  Email:       16:05 ET weekdays")
     print("  Kill switch: checked every 15 seconds\n")
