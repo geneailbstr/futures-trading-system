@@ -37,15 +37,15 @@ staged rollout, failure recovery, guardrails — is the point.
 
 ```mermaid
 flowchart LR
-    T[TradingView alert<br/>every 5-min bar close] --> R[tv_feed.py<br/>webhook receiver · IP + secret]
-    R --> D[marketdata.py<br/>LIVE_FEED switch · proxy fallback chain]
-    A[tastytrade OAuth] -. alternative .-> B[DXLink WebSocket]
-    B -.-> C[tt_marketdata.py]
-    C -.-> D
+    A[tastytrade OAuth] --> B[DXLink WebSocket]
+    B --> C[tt_marketdata.py<br/>closed bars only · daily contract lookup]
+    C --> D[marketdata.py<br/>LIVE_FEED switch · proxy fallback chain]
+    T[TradingView alert<br/>every 5-min bar close] -. backup .-> R[tv_feed.py<br/>webhook receiver · IP + secret]
+    R -.-> D
 
     D --> E{ecocal.py<br/>news blackout?}
     E -- FULL_STOP --> X[skip this cycle]
-    E -- clear, or reduced size --> F[strategy.py<br/>EMA cross + RSI + VWAP + ATR + volume]
+    E -- clear, or reduced size --> F[strategy.py<br/>trend regime + EMA cross + RSI + VWAP + ATR + volume]
 
     F -- no trigger --> X
     F -- signal --> G{sentiment.py<br/>Claude headline check}
@@ -319,6 +319,29 @@ The receiver is a separate always-on process so bars keep arriving overnight and
 restarts; it rejects anything not from TradingView's four published IPs or without the shared
 secret, answers well inside TradingView's 3-second timeout, writes append-only daily files,
 and never fills a missed bar with an invented one — a gap simply trips the freshness check.
+When the tastytrade account was finally funded, its feed became the default again and the
+TradingView receiver stayed in the code as a tested backup.
+
+**A bot that died quietly at contract expiry.**
+After funding, the server's bot was still logging `0/20 bars`. It had been running since
+September and had looked up the front-month contract once, at startup, then cached it forever:
+three months later it was still requesting the expired September contract. The lookup now
+repeats every Eastern trading day, skips expired and closing-only contracts, and logs the roll
+when it happens. The same session showed the real-time feed fills in the still-forming candle
+(the delayed feed had sent it as NaNs), so the strategy could have acted on a bar minutes from
+closing. Bars are now filtered by close time, not by missing values.
+
+**Server drift.**
+Before deploying, a file-by-file diff of the server against the repo turned up four fixes that
+had been made directly on the server after a losing July session and never committed: a 30-minute
+per-symbol cooldown, a trend-only regime gate, a 1-contract go-live cap, and the PickMyTrade send
+lock set to off. Deploying the repo as it stood would have silently removed all four. They're in
+the repo now with tests, and the deploy runbook diffs before it copies.
+
+**A schedule on the wrong clock.**
+The `schedule` library fires at host local time, and the server runs on UTC, so the "3:45 pm ET"
+force-close was actually firing at 10:45 am ET and the afternoon session never traded. Daily
+jobs are now pinned to `America/New_York`, and the tests run under several host time zones.
 
 **Crash recovery.**
 An early version lost position state on a mid-session restart. State now persists after every
@@ -362,8 +385,8 @@ It exits non-zero on a finding, and runs in CI on every push.
 
 ## Status
 
-Running in observe mode. Real-time data is moving from tastytrade to TradingView webhook bars
-([setup](docs/TRADINGVIEW_SETUP.md)). The execution path (`pmt.py` → PickMyTrade → Tradovate) is
+Running in observe mode on real-time tastytrade data (TradingView webhook bars are a coded
+backup, [setup](docs/TRADINGVIEW_SETUP.md)). The execution path (`pmt.py` → PickMyTrade → Tradovate) is
 implemented, but remains gated behind `SIMULATION_MODE`, `PMT_TEMPLATE_VERIFIED` and the
 `safety.py` gate.
 
