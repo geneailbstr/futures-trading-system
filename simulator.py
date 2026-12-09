@@ -19,6 +19,9 @@ Key confirmed rules (Flex $25K):
 import json
 import os
 from datetime import datetime, date
+
+import pandas as pd
+
 import config
 
 STATE_FILE = os.path.join(os.path.dirname(__file__), "sim_state.json")
@@ -118,6 +121,7 @@ def _load_state():
         "eval_trading_days_list":   [],
         "mll_locked":               False,  # True after first payout
         "effective_max_loss":       FLEX_RULES["eod_max_loss"],  # shrinks after first payout
+        "open_positions":           {},     # symbol -> open sim position (survives restarts)
     }
     try:
         if os.path.exists(STATE_FILE):
@@ -134,6 +138,14 @@ def _save_state(state):
             json.dump(state, f, indent=2, default=str)
     except Exception as e:
         print(f"Warning: could not save sim state: {e}")
+
+
+def _bar_epoch(ts):
+    """Bar start as epoch seconds. Naive timestamps are UTC (tastytrade)."""
+    t = pd.Timestamp(ts)
+    if t.tzinfo is None:
+        t = t.tz_localize("UTC")
+    return t.timestamp()
 
 
 class TradeSimulator:
@@ -188,6 +200,13 @@ class TradeSimulator:
                      else stop_price + offset, 2)
 
 
+    def simulate_market_exit(self, symbol, direction, price):
+        """Market close (EOD / kill switch): one entry-sized tick against us."""
+        ticks  = SLIPPAGE_TICKS.get(symbol, {"entry": 1})["entry"]
+        offset = ticks * TICK_SIZE.get(symbol, 0.25)
+        return round(price - offset if direction == "Buy" else price + offset, 2)
+
+
     def calculate_commission(self, symbol, quantity):
         return round(COMMISSION_PER_SIDE.get(symbol, 0.74) * 2 * quantity, 2)
 
@@ -210,10 +229,17 @@ class TradeSimulator:
 
     def record_trade(self, symbol, direction, signal_entry, exit_price,
                      quantity, exit_reason="target", peak_price=None):
+        """Book an entry and exit in one step (kept for callers that already
+        know the exit). Observe mode uses open_position()/update_position()."""
         fill_entry = self.simulate_fill(symbol, direction, signal_entry)
         fill_exit  = (self.simulate_stop_fill(symbol, direction, exit_price)
                       if exit_reason == "stop" else exit_price)
+        return self._book(symbol, direction, signal_entry, fill_entry, fill_exit,
+                          quantity, exit_reason, peak_price)
 
+
+    def _book(self, symbol, direction, signal_entry, fill_entry, fill_exit,
+              quantity, exit_reason, peak_price=None, extra=None):
         check_price = peak_price if peak_price is not None else fill_exit
         self.mark_unrealized(symbol, direction, fill_entry, check_price, quantity)
 
@@ -246,12 +272,14 @@ class TradeSimulator:
             "net_pnl":      net_pnl,
             "balance":      round(self.state["balance"], 2),
         }
+        if extra:
+            trade.update(extra)
 
         self.trades_today.append(trade)
         self.state["trades"].append(trade)
 
         emoji = "✅" if net_pnl > 0 else "❌"
-        print(f"   {emoji} SIM TRADE: {direction} {quantity} {symbol}")
+        print(f"   {emoji} SIM TRADE: {direction} {quantity} {symbol} ({exit_reason})")
         print(f"      Signal: {signal_entry} | Fill: {fill_entry} | Exit: {fill_exit}")
         print(f"      Raw P&L: ${raw_pnl:+.2f} | Commission: -${commission:.2f}")
         print(f"      Net P&L: ${net_pnl:+.2f} | Balance: ${self.state['balance']:,.2f}")
@@ -270,6 +298,101 @@ class TradeSimulator:
         _save_state(self.state)
 
         return trade
+
+
+    # ─────────────────────────────────────
+    # OPEN POSITIONS — exits resolved against later closed bars
+    # ─────────────────────────────────────
+    # Before this, every sim trade was booked at target1 the moment the signal
+    # fired, so the sim could never lose on a trade and its P&L meant nothing.
+    # Now a signal opens a position, and each later closed 5-min bar decides
+    # the exit: stop, target, or the 15:45 ET force-close. Where a bar can't
+    # tell us the order of events, we assume the worse one.
+
+    def open_symbols(self):
+        return list(self.state.setdefault("open_positions", {}).keys())
+
+
+    def has_position(self, symbol):
+        return symbol in self.state.setdefault("open_positions", {})
+
+
+    def open_position(self, symbol, direction, signal_entry, stop, target,
+                      quantity, entry_after):
+        """Open a sim position. `entry_after` is the epoch second the signal
+        bar closed: only bars starting at or after it can stop or target out."""
+        fill_entry = self.simulate_fill(symbol, direction, signal_entry)
+        pos = {
+            "symbol":       symbol,
+            "direction":    direction,
+            "signal_price": signal_entry,
+            "fill_price":   fill_entry,
+            "stop":         stop,
+            "target":       target,
+            "quantity":     quantity,
+            "entry_after":  float(entry_after),
+            "opened_at":    datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "peak_price":   fill_entry,
+            "last_price":   fill_entry,
+        }
+        self.state.setdefault("open_positions", {})[symbol] = pos
+        _save_state(self.state)
+        print(f"   📂 SIM OPEN: {direction} {quantity} {symbol} | fill {fill_entry} "
+              f"| stop {stop} | target {target}")
+        return pos
+
+
+    def update_position(self, symbol, bars):
+        """Walk closed bars after entry; close on stop or target.
+        Returns the booked trade, or None if the position is still open."""
+        pos = self.state.setdefault("open_positions", {}).get(symbol)
+        if pos is None or bars is None or len(bars) == 0:
+            return None
+        buy = pos["direction"] == "Buy"
+        stop, target = pos["stop"], pos["target"]
+        for ts, row in bars.sort_index().iterrows():
+            if _bar_epoch(ts) < pos["entry_after"]:
+                continue
+            o, h, l, c = (float(row["open"]), float(row["high"]),
+                          float(row["low"]), float(row["close"]))
+            # Opened beyond the stop: the stop fills at the open, not the stop.
+            if (buy and o <= stop) or (not buy and o >= stop):
+                return self._close(symbol, o, "stop", ts)
+            hit_stop   = l <= stop if buy else h >= stop
+            hit_target = h >= target if buy else l <= target
+            if hit_stop:              # both in one bar -> assume stop came first
+                return self._close(symbol, stop, "stop", ts)
+            if hit_target:
+                return self._close(symbol, target, "target", ts)
+            pos["peak_price"] = max(pos["peak_price"], h) if buy else min(pos["peak_price"], l)
+            pos["last_price"] = c
+        _save_state(self.state)
+        return None
+
+
+    def close_position(self, symbol, price=None, reason="eod"):
+        """Market-close an open position (EOD force-close, kill switch)."""
+        pos = self.state.setdefault("open_positions", {}).get(symbol)
+        if pos is None:
+            return None
+        return self._close(symbol, pos["last_price"] if price is None else price, reason)
+
+
+    def _close(self, symbol, raw_exit, reason, bar_ts=None):
+        pos = self.state["open_positions"].pop(symbol)
+        direction = pos["direction"]
+        if reason == "stop":
+            fill_exit = self.simulate_stop_fill(symbol, direction, raw_exit)
+        elif reason == "target":
+            fill_exit = round(raw_exit, 2)          # resting limit: no slippage
+        else:
+            fill_exit = self.simulate_market_exit(symbol, direction, raw_exit)
+        extra = {"opened_at": pos["opened_at"], "stop": pos["stop"], "target": pos["target"]}
+        if bar_ts is not None:
+            extra["exit_bar"] = str(bar_ts)
+        return self._book(symbol, direction, pos["signal_price"], pos["fill_price"],
+                          fill_exit, pos["quantity"], reason,
+                          peak_price=pos.get("peak_price"), extra=extra)
 
 
     # ─────────────────────────────────────

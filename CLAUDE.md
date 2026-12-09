@@ -95,6 +95,15 @@ response, not assumed.
   `SAFETY_SL_MODE` stays `"unverified"` until `pmt_bracket_test.py` has been run
   on a demo account; only change it from those results.
 
+## Simulator rules
+
+- Sim signals open a position; later closed 5-min bars decide the exit (stop,
+  target1, or the 15:45 ET close). Never book a sim trade at its target the
+  moment it opens.
+- When a bar can't show the order of events, assume the worse one: stop and
+  target in the same bar is a stop; a gap past the stop fills at the open.
+  Don't make the simulator more optimistic to improve results.
+
 ## Safety gate rules
 
 - `safety.py` gates NEW live entries only. Never gate exits, the 15:45

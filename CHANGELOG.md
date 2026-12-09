@@ -2,6 +2,21 @@
 
 All notable changes to this project. Dates are when the change landed on `main`.
 
+## [Unreleased]
+
+### Fixed
+- **Simulator had no stop-loss exit.** Every sim trade was booked at target1 the moment the
+  signal fired, so the simulator could never record a losing trade. A sim signal now opens a
+  position (persisted in `sim_state.json`), and `bot.sim_manage_positions()` checks it against
+  each new closed 5-min bar every minute:
+  - stop hit: fills at the stop minus 2 ticks of slippage
+  - target1 hit: fills at the target (resting limit)
+  - stop and target touched in the same bar: counted as a stop
+  - bar opens beyond the stop: fills at the open, not the stop
+  - still open at 15:45 ET (or on a kill-switch flatten): market-closed at the last price
+    with 1 tick of slippage
+  - a new signal on a symbol with an open sim position is skipped
+
 ## 2026-12-09
 
 ### Fixed
