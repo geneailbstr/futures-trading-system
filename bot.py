@@ -29,6 +29,7 @@ import time as _time
 _last_trade_time = {}  # symbol -> epoch seconds of last trade (cooldown tracking)
 
 ET = pytz.timezone("America/New_York")
+SCHEDULE_TZ = "America/New_York"   # pre-market, EOD close and report times
 
 
 # ─────────────────────────────────────────
@@ -489,9 +490,12 @@ def safety_poll():
 def setup_schedule():
     weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday"]
     for day in weekdays:
-        getattr(schedule.every(), day).at("06:00").do(pre_market_setup)
-        getattr(schedule.every(), day).at("15:45").do(end_of_day)
-        getattr(schedule.every(), day).at("16:05").do(send_report)
+        # Times are US/Eastern regardless of the host clock. Without the tz
+        # argument `schedule` uses local time, and the VPS runs on UTC: the
+        # 15:45 force-close fired at 10:45 ET and the afternoon never traded.
+        getattr(schedule.every(), day).at("06:00", SCHEDULE_TZ).do(pre_market_setup)
+        getattr(schedule.every(), day).at("15:45", SCHEDULE_TZ).do(end_of_day)
+        getattr(schedule.every(), day).at("16:05", SCHEDULE_TZ).do(send_report)
 
     schedule.every(60).seconds.do(trading_loop)
     schedule.every(15).seconds.do(safety_poll)

@@ -15,6 +15,10 @@ All notable changes to this project. Dates are when the change landed on `main`.
   values, so the newest 5-min bar could be minutes from closing. `_to_df` now drops any
   intraday bar whose period hasn't ended. Signals act on closed bars only.
 
+- **Schedule ran on the host clock.** `schedule` uses local time, and the VPS is on UTC,
+  so the "15:45 ET" force-close fired at 10:45 ET and ended the session before the
+  afternoon window. Pre-market, force-close and report are now pinned to
+  `America/New_York` (DST-aware).
 - **Server-only fixes brought into the repo.** Four changes made directly on the VPS after
   the 2026-07-20 losing session never reached GitHub, so deploying `main` would have
   silently removed them. They're now in the repo exactly as they run on the server:

@@ -237,7 +237,7 @@ pip install -r requirements.txt
 pytest tests/ -v
 ```
 
-205 tests, none of which make an outside network call. CI runs them on every push and pull request
+208 tests, none of which make an outside network call. CI runs them on every push and pull request
 (Python 3.12 and 3.13), along with a dry run of `pmt_bracket_test.py` and `scrub_check.sh`
 across the full commit history.
 
@@ -250,6 +250,7 @@ across the full commit history.
 | `tests/test_pmt_bracket_test.py` | 16 | Demo-test verdict logic, account guard, a full scripted session |
 | `tests/test_tv_feed.py` | 37 | Webhook validation, bar store, resampling, a real HTTP receiver on a local port — replaying the recorded MNQ bars |
 | `tests/test_tv_marketdata.py` | 8 | `LIVE_FEED` routing, live-mode refusal of proxy data, stale TradingView bars blocking entries |
+| `tests/test_schedule_tz.py` | 3 | Pre-market, 15:45 force-close and report pinned to US/Eastern whatever the host clock |
 | `tests/test_cooldown.py` | 5 | Per-symbol 30-min cooldown in the live loop (orders stubbed): repeat skipped, failed send doesn't start it |
 | `tests/test_tt_marketdata.py` | 17 | tastytrade: forming bar dropped on the real-time feed, daily contract re-lookup, expired-contract skip and roll |
 
