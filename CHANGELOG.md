@@ -2,7 +2,7 @@
 
 All notable changes to this project. Dates are when the change landed on `main`.
 
-## [Unreleased]
+## 2026-12-09
 
 ### Fixed
 - **Expired contract after a long run.** `tt_marketdata.py` looked up the front-month
