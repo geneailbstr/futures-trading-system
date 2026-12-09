@@ -102,6 +102,7 @@ class RiskManager:
         # Calculate contracts
         point_value = config.CONTRACT_SPECS.get(symbol, 2.0)
         contracts   = max(1, int(risk_amount / (risk_per_point * point_value)))
+        contracts   = min(contracts, config.LIVE_MAX_CONTRACTS)  # go-live safety cap
 
         print(f"   📐 Position size: {contracts} {symbol} contract(s)")
         print(f"      Risk: ${risk_amount:.2f} at {risk_pct*100:.1f}%")

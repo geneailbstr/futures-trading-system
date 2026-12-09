@@ -199,6 +199,8 @@ RAPID_DAILY_SOFT_STOP  = 0.40    # stop trading for the day at 40% of the
                                   # total drawdown allowance ($800 on $2,000)
 RAPID_DD_ROOM_FRACTION = 0.5     # never risk more than 50% of remaining DD room
 RAPID_MAX_CONTRACTS    = 3       # hard ceiling while account is unproven
+LIVE_MAX_CONTRACTS     = 1       # go-live cap — first live sessions at 1 contract
+TRADE_COOLDOWN_MINUTES = 30      # min minutes between trades on the SAME symbol (anti-overtrading)
 
 # ─────────────────────────────────────────
 # MARKET DATA API KEYS (free tiers)
@@ -213,8 +215,10 @@ ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY")  # final fallback —
 PICKMYTRADE_WEBHOOK   = os.getenv("PICKMYTRADE_WEBHOOK")
 # Flip to True ONLY after send_trade()/close_position() payloads are
 # rebuilt to match the JSON that PickMyTrade's Generate Alert produces
-# (dollar-based SL/TP recommended — scale-independent of proxy data)
-PMT_TEMPLATE_VERIFIED = True
+# (dollar-based SL/TP recommended — scale-independent of proxy data).
+# Kept False until pmt_bracket_test.py has passed on a Tradovate DEMO
+# account: this is the last lock in pmt.py, independent of SIMULATION_MODE.
+PMT_TEMPLATE_VERIFIED = False
 
 # ─────────────────────────────────────────
 # SAFETY GUARDS (safety.py) — gate NEW live entries only, never exits

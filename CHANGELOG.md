@@ -15,6 +15,14 @@ All notable changes to this project. Dates are when the change landed on `main`.
   values, so the newest 5-min bar could be minutes from closing. `_to_df` now drops any
   intraday bar whose period hasn't ended. Signals act on closed bars only.
 
+- **Server-only fixes brought into the repo.** Four changes made directly on the VPS after
+  the 2026-07-20 losing session never reached GitHub, so deploying `main` would have
+  silently removed them. They're now in the repo exactly as they run on the server:
+  - 30-minute per-symbol cooldown in `bot.py` (the bot had fired the same short 3x in minutes)
+  - regime gate in `strategy.py`: signals only when `detect_market_regime` reads TRENDING
+  - `LIVE_MAX_CONTRACTS = 1` cap in `risk.py` for the first live sessions
+  - `PMT_TEMPLATE_VERIFIED = False` (GitHub had `True`) until the demo bracket test passes
+
 ### Changed
 - **tastytrade is the default feed again** (`LIVE_FEED = "tastytrade"`). The account is
   funded and the entitlement reads `api` (real-time). TradingView stays as the coded backup.

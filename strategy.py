@@ -168,6 +168,15 @@ def generate_signal(df_5min, df_15min, symbol, prev_high, prev_low, verbose=True
         cross_up_15  = bool(c15["cross_up"])
         cross_down_15 = bool(c15["cross_down"])
 
+        # ── REGIME GATE ── only trade confirmed trends; sit out chop/volatility.
+        # This is THE fix for the over-trading-a-range problem: generate_signal
+        # previously ignored regime entirely and fired in any conditions.
+        regime = detect_market_regime(df_5min)
+        if regime != "TRENDING":
+            if verbose:
+                print(f"   [{symbol}] no trade — regime is {regime} (only trade TRENDING)")
+            return None
+
         long_trigger  = cross_up_5 or (trend_up_5 and cross_up_15)
         short_trigger = cross_down_5 or (trend_down_5 and cross_down_15)
 
