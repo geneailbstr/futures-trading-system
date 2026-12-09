@@ -30,6 +30,7 @@ import ssl
 import asyncio
 import threading
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 import certifi
@@ -52,8 +53,22 @@ _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 _access_token = None
 _access_minted_at = 0.0
 _ACCESS_TTL = 12 * 60  # access tokens live 15 min; refresh at 12 to be safe
-_symbol_cache = {}     # {"MNQ": "/MNQU26:XCME", ...}
+# {"MNQ": ("/MNQZ26:XCME", "2026-12-09")} — streamer symbol plus the ET date
+# it was looked up. Re-resolved every new ET day: a bot left running for
+# months once kept asking for an expired September contract and got 0 bars.
+_symbol_cache = {}
 _lock = threading.Lock()
+
+_ET = ZoneInfo("America/New_York")
+
+# Seconds per candle, for dropping the still-forming bar. Intraday only:
+# daily bars keep their existing behaviour.
+_INTERVAL_SECONDS = {"5m": 300, "15m": 900, "1h": 3600}
+
+
+def _et_today(now=None):
+    now = time.time() if now is None else now
+    return datetime.fromtimestamp(now, _ET).date().isoformat()
 
 
 def _mint_access_token(force=False):
@@ -76,24 +91,49 @@ def _auth_headers():
     return {"Authorization": f"Bearer {_mint_access_token()}", "User-Agent": UA}
 
 
-def _resolve_front_month(symbol):
-    if symbol in _symbol_cache:
-        return _symbol_cache[symbol]
+def _pick_front_month(items, today):
+    """Choose the front-month streamer symbol from /instruments/futures items.
+
+    Contracts already past expiration (or flagged expired / closing-only) are
+    skipped. Among the rest: the active month if tastytrade flags one, else
+    the nearest expiration. `today` is an ISO date string (ET).
+    """
+    live = [i for i in items
+            if i.get("streamer-symbol")
+            and not i.get("expired")
+            and not i.get("is-closing-only")
+            and (i.get("expiration-date") or "9999-12-31") >= today]
+    if not live:
+        return None
+    actives = [i for i in live if i.get("active-month")]
+    pool = actives if actives else live
+    pool = sorted(pool, key=lambda x: x.get("expiration-date") or "9999-12-31")
+    return pool[0]["streamer-symbol"]
+
+
+def _resolve_front_month(symbol, now=None):
+    today = _et_today(now)
+    cached = _symbol_cache.get(symbol)
+    if cached and cached[1] == today:
+        return cached[0]
     root = PRODUCT_ROOT.get(symbol, symbol)
     r = httpx.get(f"{API}/instruments/futures",
                   params={"product-code[]": root}, headers=_auth_headers(), timeout=15)
     if r.status_code != 200:
         raise RuntimeError(f"instruments/futures failed {r.status_code}: {r.text[:200]}")
     items = r.json().get("data", {}).get("items", [])
-    if not items:
-        raise RuntimeError(f"No futures contracts returned for {root}")
-    # front month = active month if flagged, else nearest expiration
-    actives = [i for i in items if i.get("active-month")]
-    pool = actives if actives else items
-    pool = sorted(pool, key=lambda x: x.get("expiration-date", ""))
-    streamer = pool[0]["streamer-symbol"]
-    _symbol_cache[symbol] = streamer
+    streamer = _pick_front_month(items, today)
+    if not streamer:
+        raise RuntimeError(f"No unexpired futures contracts returned for {root}")
+    if cached and cached[0] != streamer:
+        print(f"   🔁 {symbol} contract changed: {cached[0]} -> {streamer}")
+    _symbol_cache[symbol] = (streamer, today)
     return streamer
+
+
+def _forget_contract(symbol):
+    """Drop a cached contract so the next call looks it up again."""
+    _symbol_cache.pop(symbol, None)
 
 
 def _get_quote_token():
@@ -199,11 +239,23 @@ async def _stream(quote_token, dxlink_url, resolved, interval, lookback_hours,
     return collected
 
 
-def _to_df(candle_map, count):
+def _to_df(candle_map, count, interval_seconds=None, now=None):
+    """Candles -> OHLCV frame of CLOSED bars only.
+
+    The forming candle is dropped two ways: NaN OHLC (how the delayed feed
+    sends it) and, when interval_seconds is given, any bar whose period has
+    not ended yet (the real-time feed sends the forming bar WITH values).
+    """
     if not candle_map:
         return None
+    now = time.time() if now is None else now
     rows = []
     for t, c in candle_map.items():
+        try:
+            if interval_seconds and int(t) / 1000 + interval_seconds > now:
+                continue  # still forming
+        except (TypeError, ValueError):
+            continue
         try:
             o = float(c["open"]); h = float(c["high"])
             l = float(c["low"]); cl = float(c["close"])
@@ -233,7 +285,10 @@ def get_bars_multi(bot_symbols, timeframe, count):
         raw = asyncio.run(_stream(quote_token, url, resolved, interval, lookback, count))
     out = {}
     for bot in bot_symbols:
-        df = _to_df(raw.get(bot, {}), count)
+        candles = raw.get(bot, {})
+        if not candles:
+            _forget_contract(bot)  # re-resolve next call in case it rolled
+        df = _to_df(candles, count, _INTERVAL_SECONDS.get(interval))
         if df is not None and not df.empty:
             last = float(df["close"].iloc[-1])
             if bot == "MNQ" and last < 5000:

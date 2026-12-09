@@ -25,8 +25,11 @@ import notify
 import sentiment
 import pmt
 import safety
+import time as _time
+_last_trade_time = {}  # symbol -> epoch seconds of last trade (cooldown tracking)
 
 ET = pytz.timezone("America/New_York")
+SCHEDULE_TZ = "America/New_York"   # pre-market, EOD close and report times
 
 
 # ─────────────────────────────────────────
@@ -250,6 +253,15 @@ def trading_loop():
             print(f"Sentiment blocked {symbol} {signal['direction']}")
             continue
 
+        # ── COOLDOWN GATE ── block re-trading the same symbol too soon.
+        # Fixes the over-trading problem: on 2026-07-20 the bot fired the same
+        # MES/MNQ short 3x within minutes. Now one trade per symbol per window.
+        _cd = config.TRADE_COOLDOWN_MINUTES * 60
+        _since = _time.time() - _last_trade_time.get(symbol, 0)
+        if _since < _cd:
+            print(f"   [{symbol}] cooldown active — {int((_cd - _since)/60)}min left, skipping")
+            continue
+
         # Position sizing
         if config.SIMULATION_MODE:
             contracts = _sim_position_size(symbol, signal, market_regime, news_factor, is_mon, is_opex)
@@ -316,6 +328,8 @@ def trading_loop():
                                      symbol, int(contracts), _dollar_sl)
             GATE.ledger.save(SAFETY_STATE_FILE)
             print(f"Signal {'sent' if success else 'FAILED'} to PickMyTrade for {symbol}")
+            if success:
+                _last_trade_time[symbol] = _time.time()
             logger.print_status(risk_manager, market_regime, restriction)
 
 
@@ -476,9 +490,12 @@ def safety_poll():
 def setup_schedule():
     weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday"]
     for day in weekdays:
-        getattr(schedule.every(), day).at("06:00").do(pre_market_setup)
-        getattr(schedule.every(), day).at("15:45").do(end_of_day)
-        getattr(schedule.every(), day).at("16:05").do(send_report)
+        # Times are US/Eastern regardless of the host clock. Without the tz
+        # argument `schedule` uses local time, and the VPS runs on UTC: the
+        # 15:45 force-close fired at 10:45 ET and the afternoon never traded.
+        getattr(schedule.every(), day).at("06:00", SCHEDULE_TZ).do(pre_market_setup)
+        getattr(schedule.every(), day).at("15:45", SCHEDULE_TZ).do(end_of_day)
+        getattr(schedule.every(), day).at("16:05", SCHEDULE_TZ).do(send_report)
 
     schedule.every(60).seconds.do(trading_loop)
     schedule.every(15).seconds.do(safety_poll)

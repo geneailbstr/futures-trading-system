@@ -2,8 +2,9 @@
 
 [![tests](https://github.com/geneailbstr/futures-trading-system/actions/workflows/tests.yml/badge.svg)](https://github.com/geneailbstr/futures-trading-system/actions/workflows/tests.yml)
 
-A Python trading bot for MNQ and MES micro futures. It authenticates against
-tastytrade's OAuth/DXLink feed for real-time CME data, evaluates an
+A Python trading bot for MNQ and MES micro futures. It receives real-time CME bars
+pushed by TradingView alerts to a small webhook receiver (tastytrade's OAuth/DXLink
+feed is kept as an alternative), evaluates an
 EMA/RSI/VWAP/ATR strategy across two timeframes on every polling cycle,
 sizes and gates each candidate trade through a risk manager built around
 MyFundedFutures (MFFU) Flex evaluation rules, and — once explicitly
@@ -36,9 +37,11 @@ staged rollout, failure recovery, guardrails — is the point.
 
 ```mermaid
 flowchart LR
-    A[tastytrade OAuth] --> B[DXLink WebSocket]
-    B --> C[tt_marketdata.py]
-    C --> D[marketdata.py<br/>proxy fallback chain]
+    T[TradingView alert<br/>every 5-min bar close] --> R[tv_feed.py<br/>webhook receiver · IP + secret]
+    R --> D[marketdata.py<br/>LIVE_FEED switch · proxy fallback chain]
+    A[tastytrade OAuth] -. alternative .-> B[DXLink WebSocket]
+    B -.-> C[tt_marketdata.py]
+    C -.-> D
 
     D --> E{ecocal.py<br/>news blackout?}
     E -- FULL_STOP --> X[skip this cycle]
@@ -54,7 +57,7 @@ flowchart LR
     I -- true --> J[simulator.py<br/>paper fill, MFFU rules modeled]
     I -- false --> K{PMT_TEMPLATE_VERIFIED}
     K -- false --> X2[send blocked]
-    K -- true --> S{safety.py gate<br/>kill switch · fresh DXLink bars<br/>stop-risk budget · one live host}
+    K -- true --> S{safety.py gate<br/>kill switch · fresh real-time bars<br/>stop-risk budget · one live host}
     S -- refuses --> X3[entry blocked + logged]
     S -- allows --> L[pmt.py<br/>webhook payload]
     L --> M[PickMyTrade]
@@ -81,7 +84,8 @@ directly.
 |---|---|
 | `bot.py` | Main event loop; schedules pre-market setup, the 60s trading loop, EOD close, and the 16:05 report; wires every component together |
 | `config.py` | Central configuration — mode flags, risk parameters, indicator settings, all `.env`-backed credentials |
-| `marketdata.py` | Feed abstraction: tries the real tastytrade feed first (via `tt_marketdata.py`), falls back through yfinance → Finnhub → Alpha Vantage → Databento proxy data |
+| `marketdata.py` | Feed abstraction: serves the real-time feed chosen by `LIVE_FEED` (TradingView bars or tastytrade), falls back through yfinance → Finnhub → Alpha Vantage → Databento proxy data, which is observe-only |
+| `tv_feed.py` | TradingView webhook receiver (standard library HTTP server, runs as its own service): IP allowlist + shared secret, bar validation, append-only daily JSONL store, 15-min/1-hour bars built from complete 5-min buckets |
 | `tt_marketdata.py` | tastytrade OAuth (direct `httpx`, not the SDK) + DXLink live feed: handshake, subscription, candle parsing |
 | `strategy.py` | Signal generation — EMA(9/21) crossover confirmed by RSI, VWAP position, and a rolling-median volume filter, across 5-min and 15-min timeframes |
 | `risk.py` | Position sizing (adaptive to win/loss streaks), daily circuit breakers, and the MFFU consistency look-back check |
@@ -104,8 +108,11 @@ Two independent flags stand between a signal and a real order. Both live in `con
 | Flag | Default | Effect |
 |---|---|---|
 | `SIMULATION_MODE` | `True` | Routes fills to `simulator.py`. No broker contact. |
-| `USE_REAL_DATA` | `True` | Pulls the live tastytrade feed even while simulating. |
-| `PMT_TEMPLATE_VERIFIED` | `True` | Gate on `pmt.py` sends — code-level only, doesn't override `SIMULATION_MODE`. |
+| `USE_REAL_DATA` | `True` | Pulls the real-time feed even while simulating. |
+| `LIVE_FEED` | `"tastytrade"` | Which real-time feed: tastytrade DXLink or `"tradingview"` webhook bars (backup). |
+| `PMT_TEMPLATE_VERIFIED` | `False` | Last lock on `pmt.py` sends, independent of `SIMULATION_MODE`. Stays `False` until `pmt_bracket_test.py` passes on a demo account. |
+| `LIVE_MAX_CONTRACTS` | `1` | Go-live cap on position size; raise deliberately once live sessions are proven. |
+| `TRADE_COOLDOWN_MINUTES` | `30` | Minimum minutes between trades on the same symbol. |
 
 The combination that matters is `SIMULATION_MODE = True` with `USE_REAL_DATA = True` —
 **observe mode**. Real market data, real signal generation, real risk evaluation, simulated
@@ -192,6 +199,9 @@ cp .env.example .env
 python bot.py
 ```
 
+Real-time data needs the TradingView receiver and two alerts set up once — see
+[docs/TRADINGVIEW_SETUP.md](docs/TRADINGVIEW_SETUP.md).
+
 `config.py` ships with `SIMULATION_MODE = True` — the system will not contact a broker until
 that's changed deliberately, and `pmt.py` never touches a real account with the defaults as
 checked in.
@@ -208,7 +218,8 @@ daily report gets delivered regardless of mode.
 | `TRADOVATE_ACCOUNT_ID` | Live mode — no hardcoded fallback, `pmt.py` refuses to send without it | `pmt.py` |
 | `BOT_LIVE_HOST` | Live mode — hostname of the one machine allowed to send live orders | `safety.py` |
 | `PMT_DEMO_ACCOUNT_ID` | Only for `pmt_bracket_test.py` (must start with `DEMO`) | `pmt_bracket_test.py` |
-| `TASTYTRADE_CLIENT_SECRET` / `TASTYTRADE_REFRESH_TOKEN` | Whenever real market data is pulled (`USE_REAL_DATA = True`, the default) | `tt_marketdata.py` |
+| `TV_WEBHOOK_SECRET` | Only if `LIVE_FEED = "tradingview"` — shared with the TradingView alert, 16+ characters | `tv_feed.py` |
+| `TASTYTRADE_CLIENT_SECRET` / `TASTYTRADE_REFRESH_TOKEN` | Real-time data with `LIVE_FEED = "tastytrade"` (the default) | `tt_marketdata.py` |
 | `PICKMYTRADE_TOKEN` / `PICKMYTRADE_WEBHOOK` | Live mode only (`SIMULATION_MODE = False`) | `pmt.py` |
 | `DATABENTO_API_KEY` | Optional — enables the Databento proxy/live fallback tier | `marketdata.py` |
 | `FINNHUB_API_KEY` | Optional — enables the Finnhub proxy fallback tier | `marketdata.py` |
@@ -226,17 +237,22 @@ pip install -r requirements.txt
 pytest tests/ -v
 ```
 
-131 tests, none of which make a network call. CI runs them on every push and pull request
+208 tests, none of which make an outside network call. CI runs them on every push and pull request
 (Python 3.12 and 3.13), along with a dry run of `pmt_bracket_test.py` and `scrub_check.sh`
 across the full commit history.
 
 | Suite | Tests | Covers |
 |---|---|---|
-| `tests/test_risk.py` | 21 | `RiskManager` sizing and circuit breakers |
-| `tests/test_strategy.py` | 22 | Signal logic against recorded MNQ bars |
+| `tests/test_risk.py` | 24 | `RiskManager` sizing, circuit breakers and the go-live contract cap |
+| `tests/test_strategy.py` | 26 | Signal logic and the TRENDING-only regime gate against recorded MNQ bars |
 | `tests/test_safety.py` | 66 | Feed guard, stop-risk ledger, kill switch, lock, PMT payload lint |
 | `tests/test_safety_wiring.py` | 6 | `marketdata.py` → feed guard, naive-UTC and tz-aware timestamps |
 | `tests/test_pmt_bracket_test.py` | 16 | Demo-test verdict logic, account guard, a full scripted session |
+| `tests/test_tv_feed.py` | 37 | Webhook validation, bar store, resampling, a real HTTP receiver on a local port — replaying the recorded MNQ bars |
+| `tests/test_tv_marketdata.py` | 8 | `LIVE_FEED` routing, live-mode refusal of proxy data, stale TradingView bars blocking entries |
+| `tests/test_schedule_tz.py` | 3 | Pre-market, 15:45 force-close and report pinned to US/Eastern whatever the host clock |
+| `tests/test_cooldown.py` | 5 | Per-symbol 30-min cooldown in the live loop (orders stubbed): repeat skipped, failed send doesn't start it |
+| `tests/test_tt_marketdata.py` | 17 | tastytrade: forming bar dropped on the real-time feed, daily contract re-lookup, expired-contract skip and roll |
 
 **`tests/test_risk.py`** covers `RiskManager`'s position sizing and daily circuit breakers.
 Thresholds are read from `config.py` rather than hardcoded, so retuning risk parameters
@@ -286,9 +302,23 @@ $0 on day 1 and throttled the very first trading day for no reason tied to the a
 Fixing it meant separating "track this for visibility" from "block on this."
 
 **Provider fallback.**
-Market data degrades through a chain: the real tastytrade/DXLink feed first, then yfinance,
-Finnhub, and Alpha Vantage proxy sources if it's unavailable. Each fallback is lower fidelity,
-so the system logs which tier it's running on rather than pretending the data is equivalent.
+Market data degrades through a chain: the real-time feed first, then yfinance, Finnhub, and
+Alpha Vantage proxy sources if it's unavailable. Each fallback is lower fidelity, so the system
+logs which tier it's running on, and the safety gate treats proxy tiers as observe-only. The
+status label used to report "yfinance" while actually serving tastytrade bars; it now reports
+the real source and when the last bar arrived.
+
+**Real-time data on no data budget.**
+tastytrade's free real-time feed lapsed when its trial ended (the entitlement silently dropped
+to delayed), and the account verification needed to restore it stalled. The alternatives were
+priced out honestly: Databento and Massive at ~$199/month, Interactive Brokers cheap but
+another brokerage application, Schwab free but with a forced re-login every 7 days, and
+unofficial TradingView scrapers that violate its terms. The bot now uses TradingView's
+sanctioned route — a Pine script alert that POSTs each confirmed 5-minute bar (~$20/month).
+The receiver is a separate always-on process so bars keep arriving overnight and across bot
+restarts; it rejects anything not from TradingView's four published IPs or without the shared
+secret, answers well inside TradingView's 3-second timeout, writes append-only daily files,
+and never fills a missed bar with an invented one — a gap simply trips the freshness check.
 
 **Crash recovery.**
 An early version lost position state on a mid-session restart. State now persists after every
@@ -332,7 +362,8 @@ It exits non-zero on a finding, and runs in CI on every push.
 
 ## Status
 
-Running in observe mode. The execution path (`pmt.py` → PickMyTrade → Tradovate) is
+Running in observe mode. Real-time data is moving from tastytrade to TradingView webhook bars
+([setup](docs/TRADINGVIEW_SETUP.md)). The execution path (`pmt.py` → PickMyTrade → Tradovate) is
 implemented, but remains gated behind `SIMULATION_MODE`, `PMT_TEMPLATE_VERIFIED` and the
 `safety.py` gate.
 
@@ -343,7 +374,7 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## Stack
 
-Python · WebSockets · OAuth 2.0 · REST APIs · pandas · asyncio · pytest
+Python · WebSockets · OAuth 2.0 · REST APIs · HTTP webhooks · Pine Script · pandas · asyncio · pytest
 
 ---
 

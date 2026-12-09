@@ -13,6 +13,7 @@ token.json
 sim_state.json
 safety_state.json
 safety_state.json.tmp
+tv_bars/
 .bot.lock
 HALT
 pmt_bracket_results.json

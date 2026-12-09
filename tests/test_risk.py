@@ -69,8 +69,9 @@ def test_position_size_is_at_least_one_contract(rm):
     assert contracts >= 1
 
 
-def test_tighter_stop_allows_more_contracts(rm):
+def test_tighter_stop_allows_more_contracts(rm, monkeypatch):
     """Risk per point is the denominator — a tighter stop buys more size."""
+    monkeypatch.setattr(config, "LIVE_MAX_CONTRACTS", 1_000)  # test the math, not the cap
     tight = rm.calculate_position_size("MNQ", risk_per_point=5)
     wide = rm.calculate_position_size("MNQ", risk_per_point=50)
     assert tight > wide
@@ -198,3 +199,22 @@ def test_warning_fires_before_the_hard_stop(rm):
     can_trade, _ = rm.check_daily_limits()
     assert rm.approaching_daily_limit() is True
     assert can_trade is True
+
+
+# ─────────────────────────────────────────
+# Go-live contract cap
+# ─────────────────────────────────────────
+
+def test_size_never_exceeds_live_max_contracts(rm):
+    """A tight stop that would size up is still held to LIVE_MAX_CONTRACTS."""
+    assert rm.calculate_position_size("MNQ", risk_per_point=1) == config.LIVE_MAX_CONTRACTS
+
+
+def test_live_max_contracts_starts_at_one():
+    """First live sessions run at 1 contract; raising it is a deliberate edit."""
+    assert config.LIVE_MAX_CONTRACTS == 1
+
+
+def test_cap_follows_config(rm, monkeypatch):
+    monkeypatch.setattr(config, "LIVE_MAX_CONTRACTS", 3)
+    assert rm.calculate_position_size("MNQ", risk_per_point=1) == 3

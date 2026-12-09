@@ -336,3 +336,29 @@ def test_real_short_signal_confirmation_reports_rsi_in_range():
 # file was hand-tuned into the price data. Re-pulling fresh bars will very
 # likely move these indices; if these tests start failing after a re-pull,
 # re-run that scan rather than assuming the indicator logic broke.
+
+
+# ─────────────────────────────────────────
+# Regime gate — only TRENDING markets trade
+# ─────────────────────────────────────────
+
+def test_recorded_signal_bars_are_trending():
+    """Why the real Buy/Sell fixtures above still fire with the regime gate on."""
+    for idx in (LONG_SIGNAL_IDX, SHORT_SIGNAL_IDX):
+        sub5, _ = _as_of(idx)
+        assert strategy.detect_market_regime(sub5) == "TRENDING"
+
+
+@pytest.mark.parametrize("regime", ["RANGING", "VOLATILE"])
+def test_non_trending_regime_blocks_a_real_signal(monkeypatch, regime):
+    monkeypatch.setattr(strategy, "detect_market_regime", lambda df: regime)
+    for idx in (LONG_SIGNAL_IDX, SHORT_SIGNAL_IDX):
+        sub5, sub15 = _as_of(idx)
+        assert strategy.generate_signal(sub5, sub15, "MNQ", None, None, verbose=False) is None
+
+
+def test_too_few_bars_reads_as_ranging_and_blocks():
+    sub5, sub15 = _as_of(LONG_SIGNAL_IDX)
+    short5 = sub5.tail(25)          # detect_market_regime needs 30 bars
+    assert strategy.detect_market_regime(short5) == "RANGING"
+    assert strategy.generate_signal(short5, sub15, "MNQ", None, None, verbose=False) is None

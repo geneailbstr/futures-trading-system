@@ -175,6 +175,19 @@ SIMULATION_MODE = True
 # In live mode (SIMULATION_MODE=False) real data is always used
 # regardless of this flag.
 USE_REAL_DATA = True   # True = paper trading with realistic costs, no real orders
+
+# Which real-time feed USE_REAL_DATA / live mode reads:
+#   "tastytrade"  — DXLink via tt_marketdata.py (default). Needs a funded
+#                   tastytrade account for real-time entitlement ("api").
+#   "tradingview" — bars pushed by TradingView alerts to tv_feed.py (see
+#                   docs/TRADINGVIEW_SETUP.md). Backup: ~$20/mo, no brokerage.
+LIVE_FEED = "tastytrade"
+
+# TradingView receiver (tv_feed.py runs as its own always-on service)
+TV_WEBHOOK_SECRET = os.getenv("TV_WEBHOOK_SECRET")       # shared with the Pine alert
+TV_WEBHOOK_PORT   = int(os.getenv("TV_WEBHOOK_PORT", "80"))  # TradingView only sends to 80/443
+TV_BAR_DIR        = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tv_bars")
+TV_LOOKBACK_DAYS  = 5   # files read per request; covers weekends and a holiday
 ACCOUNT_PLAN    = "FLEX" # "FLEX" or "RAPID" — determines which rule set the simulator uses
 
 # ─────────────────────────────────────────
@@ -186,6 +199,8 @@ RAPID_DAILY_SOFT_STOP  = 0.40    # stop trading for the day at 40% of the
                                   # total drawdown allowance ($800 on $2,000)
 RAPID_DD_ROOM_FRACTION = 0.5     # never risk more than 50% of remaining DD room
 RAPID_MAX_CONTRACTS    = 3       # hard ceiling while account is unproven
+LIVE_MAX_CONTRACTS     = 1       # go-live cap — first live sessions at 1 contract
+TRADE_COOLDOWN_MINUTES = 30      # min minutes between trades on the SAME symbol (anti-overtrading)
 
 # ─────────────────────────────────────────
 # MARKET DATA API KEYS (free tiers)
@@ -200,8 +215,10 @@ ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY")  # final fallback —
 PICKMYTRADE_WEBHOOK   = os.getenv("PICKMYTRADE_WEBHOOK")
 # Flip to True ONLY after send_trade()/close_position() payloads are
 # rebuilt to match the JSON that PickMyTrade's Generate Alert produces
-# (dollar-based SL/TP recommended — scale-independent of proxy data)
-PMT_TEMPLATE_VERIFIED = True
+# (dollar-based SL/TP recommended — scale-independent of proxy data).
+# Kept False until pmt_bracket_test.py has passed on a Tradovate DEMO
+# account: this is the last lock in pmt.py, independent of SIMULATION_MODE.
+PMT_TEMPLATE_VERIFIED = False
 
 # ─────────────────────────────────────────
 # SAFETY GUARDS (safety.py) — gate NEW live entries only, never exits
@@ -217,7 +234,7 @@ SAFETY_SL_MODE = "unverified"
 # hit. Total stop risk sent per day stays under the daily loss limit ($500).
 SAFETY_DAILY_LOSS_BUDGET = ACCOUNT_SIZE * DAILY_LOSS_LIMIT
 SAFETY_MAX_TOTAL_MICROS = 20             # Flex & Builder 25K: 2 minis / 20 micros
-SAFETY_ALLOWED_SOURCES = ["dxlink"]      # proxy data (yfinance etc.) is observe-only
+SAFETY_ALLOWED_SOURCES = ["dxlink", "tradingview"]  # proxy data (yfinance etc.) is observe-only
 SAFETY_MAX_BAR_LAG_SECONDS = 90          # newest closed 5-min bar may be ≤ 5m + 90s old
 # tastytrade bars are fetched per call (no persistent socket), so there is no
 # message stream to watch for gaps.

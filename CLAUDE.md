@@ -14,8 +14,9 @@ by a hiring manager.
 ## Stack
 
 - Python 3.11+, no framework — plain modules, run from the command line
-- Market data: tastytrade / DXLink websocket feed (free tier, requires a
-  futures-enabled margin account)
+- Market data: tastytrade / DXLink (default, `LIVE_FEED = "tastytrade"`; needs
+  a funded account for the real-time `api` entitlement). TradingView webhook
+  bars received by `tv_feed.py` are the coded backup
 - Order routing: PickMyTrade webhook -> Tradovate
 - State: local JSON files (`sim_state.json`), no database
 
@@ -29,6 +30,7 @@ by a hiring manager.
 | `risk.py` | Position sizing, stops, MFFU rule enforcement |
 | `marketdata.py` | Candle assembly, resampling, forward-fill |
 | `tt_marketdata.py` | tastytrade OAuth + DXLink live feed |
+| `tv_feed.py` | TradingView webhook receiver (own service) + bar store + frames |
 | `simulator.py` | Backtest / observe-mode execution |
 | `pmt.py` | PickMyTrade payload construction and send |
 | `safety.py` | Live-entry gate: kill switch, feed freshness/source, fill-blind stop-risk ledger, instance lock |
@@ -62,12 +64,20 @@ by a hiring manager.
 - tastytrade OAuth bypasses the SDK deliberately and uses direct `httpx`
   calls. Do not "simplify" this back to the SDK.
 - Tokens are cached with a 12-minute TTL.
-- Front-month contract resolves automatically.
-- In-progress live candles produce NaNs — these are filtered, not
-  forward-filled. Resampled historical gaps ARE forward-filled. Keep these two
-  behaviors separate.
+- Front-month contract resolves automatically and is re-resolved each ET day
+  (expired contracts skipped). Never cache it for the life of the process.
+- The in-progress live candle is filtered, not forward-filled. The delayed
+  feed sends it as NaNs; the real-time feed sends it WITH values, so
+  `tt_marketdata._to_df` also drops any intraday bar whose period hasn't
+  ended. Strategy must only ever see closed bars. Resampled historical gaps
+  ARE forward-filled. Keep these two behaviors separate.
 - `USE_REAL_DATA` in `config.py` is the single switch between live and proxy
-  data.
+  data; `LIVE_FEED` picks which real-time feed.
+- TradingView feed: `tv_feed.py` runs as its own always-on service, separate
+  from `bot.py`. Keep the IP allowlist and secret check; never log request
+  bodies (they contain the secret). Missed bars stay missing — don't
+  synthesize or forward-fill live bars. 15m/1h bars come from complete 5-min
+  buckets only. No new dependencies: stdlib HTTP server, pandas only for frames.
 
 ## PickMyTrade payload (schema is real, not guessed)
 
@@ -92,7 +102,7 @@ response, not assumed.
 - Don't bypass or loosen the gate to get a trade through. If it blocks, the
   reason is logged; fix the cause.
 - Proxy data (yfinance/Finnhub/Alpha Vantage) is observe-only. Keep
-  `SAFETY_ALLOWED_SOURCES = ["dxlink"]`.
+  `SAFETY_ALLOWED_SOURCES = ["dxlink", "tradingview"]` — real feeds only.
 - The ledger is deliberately pessimistic (every stop assumed hit) because the
   bot can't see fills. Don't "optimize" it.
 - `safety.py` and `pmt_bracket_test.py` use the standard library only.

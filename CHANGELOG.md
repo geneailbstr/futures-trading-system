@@ -4,7 +4,43 @@ All notable changes to this project. Dates are when the change landed on `main`.
 
 ## [Unreleased]
 
+### Fixed
+- **Expired contract after a long run.** `tt_marketdata.py` looked up the front-month
+  contract once per process and kept it forever. The VPS bot, started in September, was
+  still requesting the expired September contract in December and getting 0 bars. The
+  contract is now looked up again each ET day, expired or closing-only contracts are
+  skipped, an empty result forces a fresh lookup, and a contract change is logged.
+- **Forming bar reached the strategy on the real-time feed.** The delayed feed sends the
+  in-progress candle as NaNs, which were already dropped. The real-time feed sends it with
+  values, so the newest 5-min bar could be minutes from closing. `_to_df` now drops any
+  intraday bar whose period hasn't ended. Signals act on closed bars only.
+
+- **Schedule ran on the host clock.** `schedule` uses local time, and the VPS is on UTC,
+  so the "15:45 ET" force-close fired at 10:45 ET and ended the session before the
+  afternoon window. Pre-market, force-close and report are now pinned to
+  `America/New_York` (DST-aware).
+- **Server-only fixes brought into the repo.** Four changes made directly on the VPS after
+  the 2026-07-20 losing session never reached GitHub, so deploying `main` would have
+  silently removed them. They're now in the repo exactly as they run on the server:
+  - 30-minute per-symbol cooldown in `bot.py` (the bot had fired the same short 3x in minutes)
+  - regime gate in `strategy.py`: signals only when `detect_market_regime` reads TRENDING
+  - `LIVE_MAX_CONTRACTS = 1` cap in `risk.py` for the first live sessions
+  - `PMT_TEMPLATE_VERIFIED = False` (GitHub had `True`) until the demo bracket test passes
+
+### Changed
+- **tastytrade is the default feed again** (`LIVE_FEED = "tastytrade"`). The account is
+  funded and the entitlement reads `api` (real-time). TradingView stays as the coded backup.
+
 ### Added
+- **TradingView live-data feed (`tv_feed.py`).** A backup real-time source for about
+  $20/month with no brokerage account, built while the tastytrade entitlement was stalled. A Pine script
+  (`tradingview/bot_bar_sender.pine`) POSTs every confirmed 5-min MNQ/MES bar. The receiver:
+  - runs as its own always-on service (`deploy/tv-receiver.service`); standard-library HTTP server, no new dependencies
+  - checks TradingView's IPs and a shared secret
+  - validates each bar and appends it to daily JSONL files
+  - lets `marketdata.py` build 15-min and 1-hour bars from complete 5-min buckets only
+  - `LIVE_FEED` in `config.py` switches between `"tradingview"` and `"tastytrade"`
+  - setup guide: `docs/TRADINGVIEW_SETUP.md`
 - **`safety.py` live-entry gate.** Every new live entry is checked right before
   `pmt.py`, and exits are never gated. Entries are refused when:
   - the kill switch is set
@@ -30,6 +66,9 @@ All notable changes to this project. Dates are when the change landed on `main`.
 - 88 new tests (131 total).
 
 ### Changed
+- `data_source_status()` now reports the real source and the last bar time. It used to
+  always say "yfinance", even while serving tastytrade bars.
+- `SAFETY_ALLOWED_SOURCES` now includes `"tradingview"`.
 - `pmt.py` reads the account ID from `.env` only, and refuses to send if
   `TRADOVATE_ACCOUNT_ID` is unset. It previously fell back to a hardcoded account number.
 - `scrub_check.sh` hard-fails on real account-number shapes and flags `os.getenv()`
