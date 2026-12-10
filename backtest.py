@@ -594,6 +594,7 @@ def main(argv=None):
     print("Assumes 1 contract (LIVE_MAX_CONTRACTS), slippage + commission, no news blackout.")
 
     cache = {}
+    bench_sets, bench_exit = {}, "target"
     if args.compare:
         results = []
         for label, sets, mode in COMPARE:
@@ -608,10 +609,12 @@ def main(argv=None):
         label = "custom: " + (", ".join(f"{k}={v}" for k, v in sets.items()) or "current settings") \
             + ("" if args.exit == "target" else f", exit={args.exit}")
         current, current_events = run(markets, sets, args.exit, cache, label, args.data_dir)
+        bench_sets, bench_exit = sets, args.exit
         seeds = args.random or 0
 
     if seeds and current.get("trades"):
-        rs = random_benchmark(markets, current_events, seeds)
+        with overrides(bench_sets):       # same settings and exits as the run it's judging
+            rs = random_benchmark(markets, current_events, seeds, bench_exit)
         if rs:
             better = sum(r >= current["avg_r"] for r in rs)
             print(f"\n── random-direction benchmark ({len(rs)} runs, same entries and brackets)")

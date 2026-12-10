@@ -307,3 +307,21 @@ def test_databento_needs_a_key(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATABENTO_API_KEY", None, raising=False)
     with pytest.raises(SystemExit, match="DATABENTO_API_KEY"):
         backtest.fetch_databento(["MNQ"], 30, str(tmp_path))
+
+
+def test_random_benchmark_uses_the_same_overrides(tmp_path, monkeypatch):
+    for s, df in synth(days=4).items():
+        df.to_csv(tmp_path / f"{s}_5min.csv")
+    seen = []
+    real = backtest.random_benchmark
+
+    def spy(markets, events, seeds, exit_mode="target"):
+        seen.append((config.SAFETY_SL_MODE, exit_mode))
+        return real(markets, events, seeds, exit_mode)
+    monkeypatch.setattr(backtest, "random_benchmark", spy)
+    monkeypatch.setattr(backtest, "summarize", lambda t: {"trades": len(t), "avg_r": 0.0})
+    monkeypatch.setattr(backtest, "_fmt", lambda s: [])
+    backtest.main(["--data-dir", str(tmp_path), "--set", "SAFETY_SL_MODE=usd_per_order",
+                   "--exit", "vwap_trail", "--random", "1"])
+    assert seen == [("usd_per_order", "vwap_trail")]
+    assert config.SAFETY_SL_MODE == "unverified"          # restored afterwards

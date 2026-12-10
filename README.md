@@ -238,7 +238,7 @@ pip install -r requirements.txt
 pytest tests/ -v
 ```
 
-274 tests, none of which make an outside network call. CI runs them on every push and pull request
+275 tests, none of which make an outside network call. CI runs them on every push and pull request
 (Python 3.12 and 3.13), along with a dry run of `pmt_bracket_test.py` and `scrub_check.sh`
 across the full commit history.
 
@@ -251,7 +251,7 @@ across the full commit history.
 | `tests/test_pmt_bracket_test.py` | 16 | Demo-test verdict logic, account guard, a full scripted session |
 | `tests/test_tv_feed.py` | 37 | Webhook validation, bar store, resampling, a real HTTP receiver on a local port — replaying the recorded MNQ bars |
 | `tests/test_tv_marketdata.py` | 8 | `LIVE_FEED` routing, live-mode refusal of proxy data, stale TradingView bars blocking entries |
-| `tests/test_backtest.py` | 30 | Backtester replays live rules (time gates, cooldown, one position, daily limits, stop-risk budget, 15:45 close), P&L arithmetic, Builder eval walk, stubbed tastytrade and Databento fetches (cost cap) |
+| `tests/test_backtest.py` | 31 | Backtester replays live rules (time gates, cooldown, one position, daily limits, stop-risk budget, 15:45 close), P&L arithmetic, Builder eval walk, stubbed tastytrade and Databento fetches (cost cap) |
 | `tests/test_simulator_exits.py` | 24 | Sim exits: stop, target, same-bar ambiguity, gaps, EOD/kill-switch close, restart, replay of the recorded session |
 | `tests/test_schedule_tz.py` | 3 | Pre-market, 15:45 force-close and report pinned to US/Eastern whatever the host clock |
 | `tests/test_cooldown.py` | 5 | Per-symbol 30-min cooldown in the live loop (orders stubbed): repeat skipped, failed send doesn't start it |
