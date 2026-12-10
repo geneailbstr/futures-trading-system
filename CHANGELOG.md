@@ -5,6 +5,19 @@ All notable changes to this project. Dates are when the change landed on `main`.
 ## [Unreleased]
 
 ### Added
+- **`research_backtest.py`: five published intraday strategies on the same data.** After the
+  bot's own strategy showed no edge over a year (random direction matched it in 11/20 runs),
+  this tests the best-documented alternatives as published, without tuning:
+  1. noise-area momentum (Zarattini, Aziz & Barbon 2024)
+  2. rest-of-day momentum (Baltussen et al. 2021, JFE)
+  3. first-half-hour momentum (Gao et al. 2018, JFE)
+  4. 5-minute ORB with 10R target (Zarattini & Aziz 2023)
+  5. VWAP trend (Zarattini & Aziz 2023)
+
+  Each runs on MNQ and MES (1 contract), regular hours, flat by 16:00. It uses the
+  simulator's costs and pessimistic stop/target rule, an 8/4-month split, the Builder 25K
+  pass rate and a random-direction benchmark. Rules, sources and replication notes are in
+  `docs/RESEARCH_STRATEGIES.md`.
 - **Databento history for the backtester** (`backtest.py --fetch-databento --days 365`).
   tastytrade's candle history stops at 8,000 bars (about six weeks), which gave the first
   backtest only 4 trades. The new loader pulls 1-minute CME bars for the volume-rolled

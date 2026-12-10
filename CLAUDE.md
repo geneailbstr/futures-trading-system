@@ -33,6 +33,7 @@ by a hiring manager.
 | `tv_feed.py` | TradingView webhook receiver (own service) + bar store + frames |
 | `simulator.py` | Observe-mode execution; `resolve_bar()` exit rules shared with the backtester |
 | `backtest.py` | Replays the live rules on real 5-min history (tastytrade or Databento); variants via `--set` / `--compare` |
+| `research_backtest.py` | Five published intraday strategies on the same data, coded as published (see docs/RESEARCH_STRATEGIES.md) |
 | `pmt.py` | PickMyTrade payload construction and send |
 | `safety.py` | Live-entry gate: kill switch, feed freshness/source, fill-blind stop-risk ledger, instance lock |
 | `pmt_bracket_test.py` | Guided Tradovate DEMO test for `dollar_sl` units and `close` behavior |
@@ -105,6 +106,9 @@ response, not assumed.
 - Judge strategy changes with `backtest.py` on real data (`--compare`, and the
   random-direction benchmark) before changing defaults. Report its numbers as
   they come out; never estimate results.
+- Published strategies in `research_backtest.py` stay coded as published; don't
+  tune their parameters on the backtest data. Add tuned variants separately and
+  label them as such.
 - Databento downloads cost the user's credits: always quote first
   (`metadata.get_cost`) and keep the `--max-cost` cap.
 
