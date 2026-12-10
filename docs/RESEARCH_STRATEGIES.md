@@ -89,7 +89,7 @@ rest lost.
 Round 2 searches for something that holds up, with the protections that make
 a search trustworthy:
 
-- **Fixed in advance:** seven candidates, every parameter, the stage dates and the
+- **Fixed in advance:** eight candidates (seven from the literature plus our DTT Hybrid), every parameter, the stage dates and the
   pass/fail rules, all in `strategy_lab.py`.
 - **Instrument:** MNQ is the decision instrument. MES is shown for context.
 - **Design:** June 2019 to 2023. Needs daily t ≥ 2.5, and random direction may match
@@ -109,6 +109,26 @@ a search trustworthy:
 | `orb_inplay` | Only when the first bar's volume is at least its 14-day average (Zarattini, Barbon & Aziz 2024: Stocks in Play, relative volume ≥ 100%) |
 | `orb_wide` | Only when the overnight range is at least its 14-day average (a pre-registered NQ study found ORB pays on wide-range days) |
 | `gao_combo` | Last half hour only when the first and 12th half-hour returns agree (Gao et al. 2018) |
+| `dtt_hybrid` | **Our own**, see below |
+
+### DTT Hybrid (our own strategy)
+
+Designed on 10 Dec 2026, before running round 2, from what the evidence and
+round 1 showed. Every setting is fixed in `strategy_lab.py`.
+
+| Rule | Where it comes from |
+|---|---|
+| MNQ only | Noise-area worked on NQ and not ES, in round 1 and in an independent 2010–2026 replication |
+| Trade only when the overnight range ≥ its 14-session average | ORB pays on wide-range days (pre-registered NQ study); overnight range is known before the open |
+| Enter on a noise-area breakout at 10:00–15:30 half-hour checks | The only strategy in profit in round 1 |
+| …only if the breakout matches the first 5-min candle's direction | ORB's direction beat random in round 1, though its edge was too small to trade alone |
+| If the signal bar already ran our way, enter one bar later | 5-min streaks tend to revert (Zarattini & Pagani 2026) |
+| Exit on the noise-area trailing rule at half-hour checks, or a **$150 hard stop** checked every bar | Builder 25K fails at −$1,000; noise-area alone drew down over $2,000 |
+| One trade per day, flat at 16:00 | Limits churn and daily loss |
+
+The design (to 2023) and validation (2024–2025) years are unseen. Round 1 saw
+the holdout year, so for this candidate the holdout is supporting evidence,
+not proof. Adding an eighth candidate keeps the design threshold at t ≥ 2.5.
 
 A known risk: a careful pre-registered ORB study on Nasdaq futures passed its
 development period, then failed all three of its registered out-of-sample

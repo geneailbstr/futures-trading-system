@@ -6,7 +6,7 @@ on the last year of data. The one that didn't (noise-area momentum) wasn't
 statistically significant. Searching hundreds of variations until one looks
 good is how backtests fool people, so this lab fixes everything up front:
 
-  * Seven candidates, each with a published reason to work, with every
+  * Seven published-rationale candidates plus our own DTT Hybrid, with every
     parameter chosen BEFORE looking at the new data (listed in CANDIDATES).
   * Three periods. Design (in-sample) through 2023, validation 2024-2025, and
     a final holdout (the last 12 months) that is only opened for candidates
@@ -33,6 +33,7 @@ import statistics
 import pandas as pd
 
 import backtest
+import simulator
 import config
 import research_backtest as rb
 
@@ -68,6 +69,106 @@ def gao_combined(sym, sess_list, rng=None):
     return trades
 
 
+# ─────────────────────────────────────────
+# Our own strategy: DTT Hybrid
+# ─────────────────────────────────────────
+# Designed on 2026-12-10 from what the published evidence and round 1 showed,
+# before any of the 2019-2025 data was looked at. Every setting is fixed here.
+#
+#   Day filter   overnight range >= its 14-session average   (ORB pays on wide days)
+#   Direction    noise-area breakout at HH:00/HH:30, 10:00-15:30 (the one strategy
+#                that made money; NQ positive in an independent replication)
+#   Confirm      breakout side must match the first 5-min candle's direction
+#                (ORB's direction beat random in round 1; its edge was too small
+#                to trade alone)
+#   Timing       if the signal bar already ran our way, enter one bar later
+#                (5-min streaks mean-revert, Zarattini & Pagani 2026)
+#   Exits        noise-area trailing exit at the half-hour checks, plus a hard
+#                stop of HARD_STOP_USD per contract checked on every bar
+#                (Builder 25K fails at -$1,000; noise-area alone drew down $2,000+)
+#   Limits       one trade per day; flat at 16:00
+#
+# The design years (to 2023) and validation (2024-2025) are unseen. The holdout
+# year was seen in round 1 (for noise-area and ORB), so for this candidate it is
+# not fully independent — say so when reporting.
+
+HARD_STOP_USD = 150.0
+
+
+def dtt_hybrid(sym, sess_list, rng=None):
+    pv = config.CONTRACT_SPECS.get(sym, 2.0)
+    stop_pts = HARD_STOP_USD / pv
+    trades = []
+    moves = {t: [] for t in rb.CHECKS}
+    on_hist = []
+    for s in sess_list:
+        o, pc = s.open, s.prev_close
+        sigma = {t: statistics.mean(moves[t][-rb.LOOKBACK:]) for t in rb.CHECKS
+                 if len(moves[t]) >= rb.LOOKBACK}
+        past_on = [r for r in on_hist[-14:] if r is not None]
+        wide = (s.overnight_range is not None and len(past_on) >= 14
+                and s.overnight_range >= statistics.mean(past_on))
+        first = s.bars.iloc[0]
+        fc, fo = float(first["close"]), float(first["open"])
+        orb_dir = 1 if fc > fo else (-1 if fc < fo else 0)
+        if wide and orb_dir and pc is not None and len(sigma) == len(rb.CHECKS):
+            t_ = _hybrid_day(sym, s, o, pc, sigma, int(orb_dir), stop_pts, rng)
+            if t_:
+                trades.append(t_)
+        on_hist.append(s.overnight_range)
+        for t in rb.CHECKS:
+            c = s.close_at(t)
+            if c is not None:
+                moves[t].append(abs(c / o - 1))
+    return trades
+
+
+def _bands(o, pc, sig):
+    return max(o, pc) * (1 + sig), min(o, pc) * (1 - sig)
+
+
+def _prev_bar(hhmm):
+    return (pd.Timestamp(f"2000-01-01 {hhmm}") - pd.Timedelta(minutes=5)).strftime("%H:%M")
+
+
+def _hybrid_day(sym, s, o, pc, sigma, orb_dir, stop_pts, rng):
+    """At most one trade. Returns the trade dict or None."""
+    for t in rb.CHECKS:
+        c = s.close_at(t)
+        if c is None or t not in s.bars.index:
+            continue
+        ub, lb = _bands(o, pc, sigma[t])
+        signal = 1 if c > ub else (-1 if c < lb else 0)
+        if signal == 0 or signal != orb_dir:
+            continue
+        entry_t = t
+        sb = s.bars.loc[_prev_bar(t)] if _prev_bar(t) in s.bars.index else None
+        nxt = (pd.Timestamp(f"2000-01-01 {t}") + pd.Timedelta(minutes=5)).strftime("%H:%M")
+        if sb is not None and (float(sb["close"]) - float(sb["open"])) * signal > 0 \
+                and nxt in s.bars.index:
+            entry_t = nxt
+        side = rb._pick(signal, rng)
+        entry = float(s.bars.loc[entry_t, "open"])
+        stop = entry - side * stop_pts
+        direction = "Buy" if side > 0 else "Sell"
+        for bt, b in s.bars.loc[entry_t:].iterrows():
+            if bt in sigma and bt != entry_t and bt in rb.CHECKS:      # half-hour trailing check
+                cc = s.close_at(bt)
+                ub2, lb2 = _bands(o, pc, sigma[bt])
+                vw = float(s.vwap.get(_prev_bar(bt), float("nan")))
+                if cc is not None and ((side > 0 and cc < max(ub2, vw)) or
+                                       (side < 0 and cc > min(lb2, vw))):
+                    return rb._trade(sym, s.day, side, entry_t, entry, bt,
+                                     float(b["open"]), "trail", stop_pts)
+            hit = simulator.resolve_bar(direction, stop, None,
+                                        float(b["open"]), float(b["high"]), float(b["low"]))
+            if hit:
+                return rb._trade(sym, s.day, side, entry_t, entry, bt, hit[1], "stop", stop_pts)
+        return rb._trade(sym, s.day, side, entry_t, entry, "16:00",
+                         float(s.bars["close"].iloc[-1]), "close", stop_pts)
+    return None
+
+
 CANDIDATES = {
     "na": ("Noise-area momentum, as published",
            "Zarattini, Aziz & Barbon 2024; replication: NQ positive after costs 2010-2026",
@@ -91,6 +192,11 @@ CANDIDATES = {
     "gao_combo": ("Last half hour when first and 12th half-hours agree",
                   "Gao, Han, Li & Zhou 2018 (JFE), combined signal",
                   gao_combined),
+    "dtt_hybrid": ("DTT Hybrid (our own): wide day + noise-area breakout confirmed by the "
+                   "opening candle, one-bar timing, $150 hard stop, 1 trade/day",
+                   "Combines the pieces with evidence behind them; designed before seeing "
+                   "2019-2025 (holdout year seen in round 1)",
+                   dtt_hybrid),
 }
 
 
@@ -163,6 +269,9 @@ def report(r, seeds):
             print(f"   Builder 25K evals in holdout: pass {f['pass']:.0%}, fail {f['fail']:.0%}")
         ok = r["hold"].get("trades") and r["hold"]["net"] > 0
         print(f"   VERDICT: {'survived the holdout' if ok else 'failed the holdout'}")
+        if r["key"] == "dtt_hybrid":
+            print("   note: this design was made after round 1 had seen the holdout year, "
+                  "so the holdout is supporting evidence, not proof")
     else:
         print("   holdout stays sealed (did not pass design + validation)")
     for sym, s in r["context"].items():
