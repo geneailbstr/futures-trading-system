@@ -225,7 +225,8 @@ def trading_loop():
     bars_5 = {}
     for symbol in config.INSTRUMENTS:
         try:
-            df_5min  = marketdata.get_bars(symbol, "5min",  50)
+            # 100 bars (~8h): session VWAP needs every bar since the 09:30 open
+            df_5min  = marketdata.get_bars(symbol, "5min",  100)
             df_15min = marketdata.get_bars(symbol, "15min", 50)
             if df_5min is None or df_15min is None:
                 continue
@@ -388,7 +389,7 @@ def _sim_position_size(symbol, signal, regime, news_factor, is_monday, is_opex):
         # Respect remaining intraday drawdown room
         dd_room     = sim.remaining_drawdown_buffer()
         risk_amount = min(risk_amount, dd_room * config.RAPID_DD_ROOM_FRACTION)
-        max_contracts = config.RAPID_MAX_CONTRACTS
+        max_contracts = min(config.RAPID_MAX_CONTRACTS, config.LIVE_MAX_CONTRACTS)
     else:
         # Flex: respect remaining consistency cap room instead.
         #
@@ -401,7 +402,10 @@ def _sim_position_size(symbol, signal, regime, news_factor, is_monday, is_opex):
         # 1 contract's worth of risk doesn't fit — in which case we
         # genuinely should reduce size or skip, not force 2 anyway.
         cap_room      = sim.consistency_cap_remaining()
-        max_contracts = simulator.RULES.get("max_position_contracts", 2)
+        # Never size the sim above what live would trade (LIVE_MAX_CONTRACTS),
+        # or sim P&L runs at a multiple of what live would actually do.
+        max_contracts = min(simulator.RULES.get("max_position_contracts", 2),
+                            config.LIVE_MAX_CONTRACTS)
 
         if cap_room < float("inf"):
             one_contract_risk = signal["risk"] * config.CONTRACT_SPECS.get(symbol, 2.0)

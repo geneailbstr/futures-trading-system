@@ -87,7 +87,8 @@ directly.
 | `marketdata.py` | Feed abstraction: serves the real-time feed chosen by `LIVE_FEED` (TradingView bars or tastytrade), falls back through yfinance → Finnhub → Alpha Vantage → Databento proxy data, which is observe-only |
 | `tv_feed.py` | TradingView webhook receiver (standard library HTTP server, runs as its own service): IP allowlist + shared secret, bar validation, append-only daily JSONL store, 15-min/1-hour bars built from complete 5-min buckets |
 | `tt_marketdata.py` | tastytrade OAuth (direct `httpx`, not the SDK) + DXLink live feed: handshake, subscription, candle parsing |
-| `strategy.py` | Signal generation — EMA(9/21) crossover confirmed by RSI, VWAP position, and a rolling-median volume filter, across 5-min and 15-min timeframes |
+| `strategy.py` | Signal generation — EMA(9/21) crossover confirmed by RSI, session VWAP position, and a rolling-median volume filter, across 5-min and 15-min timeframes; trend-regime gate; reward:risk checked against the real target and any prior-day level in the way |
+| `backtest.py` | Replays the live rules on real tastytrade 5-min history: time gates, guardrails, the safety gate's stop-risk budget, the shared pessimistic exit rules. Reports drawdown, Builder 25K pass rate across start dates, and a random-direction benchmark; `--compare` runs preset variants |
 | `risk.py` | Position sizing (adaptive to win/loss streaks), daily circuit breakers, and the MFFU consistency look-back check |
 | `simulator.py` | Paper-trading engine used while `SIMULATION_MODE = True`. Signals open a position that later closed bars exit on stop, target or the 15:45 ET close (ambiguous bars count as stops). Models slippage, commissions and the MFFU rule set (eval, funded, payout) |
 | `pmt.py` | Builds and sends the PickMyTrade webhook payload; the actual order-routing path when `SIMULATION_MODE = False` |
@@ -237,20 +238,21 @@ pip install -r requirements.txt
 pytest tests/ -v
 ```
 
-231 tests, none of which make an outside network call. CI runs them on every push and pull request
+271 tests, none of which make an outside network call. CI runs them on every push and pull request
 (Python 3.12 and 3.13), along with a dry run of `pmt_bracket_test.py` and `scrub_check.sh`
 across the full commit history.
 
 | Suite | Tests | Covers |
 |---|---|---|
 | `tests/test_risk.py` | 24 | `RiskManager` sizing, circuit breakers and the go-live contract cap |
-| `tests/test_strategy.py` | 26 | Signal logic and the TRENDING-only regime gate against recorded MNQ bars |
+| `tests/test_strategy.py` | 38 | Signal logic, TRENDING-only regime gate, session VWAP (DST-aware) and the reward:risk room check against recorded MNQ bars |
 | `tests/test_safety.py` | 66 | Feed guard, stop-risk ledger, kill switch, lock, PMT payload lint |
 | `tests/test_safety_wiring.py` | 6 | `marketdata.py` → feed guard, naive-UTC and tz-aware timestamps |
 | `tests/test_pmt_bracket_test.py` | 16 | Demo-test verdict logic, account guard, a full scripted session |
 | `tests/test_tv_feed.py` | 37 | Webhook validation, bar store, resampling, a real HTTP receiver on a local port — replaying the recorded MNQ bars |
 | `tests/test_tv_marketdata.py` | 8 | `LIVE_FEED` routing, live-mode refusal of proxy data, stale TradingView bars blocking entries |
-| `tests/test_simulator_exits.py` | 23 | Sim exits: stop, target, same-bar ambiguity, gaps, EOD/kill-switch close, restart, replay of the recorded session |
+| `tests/test_backtest.py` | 27 | Backtester replays live rules (time gates, cooldown, one position, daily limits, stop-risk budget, 15:45 close), P&L arithmetic, Builder eval walk, stubbed tastytrade fetch |
+| `tests/test_simulator_exits.py` | 24 | Sim exits: stop, target, same-bar ambiguity, gaps, EOD/kill-switch close, restart, replay of the recorded session |
 | `tests/test_schedule_tz.py` | 3 | Pre-market, 15:45 force-close and report pinned to US/Eastern whatever the host clock |
 | `tests/test_cooldown.py` | 5 | Per-symbol 30-min cooldown in the live loop (orders stubbed): repeat skipped, failed send doesn't start it |
 | `tests/test_tt_marketdata.py` | 17 | tastytrade: forming bar dropped on the real-time feed, daily contract re-lookup, expired-contract skip and roll |
@@ -353,6 +355,19 @@ the target, the simulator can't know which came first, so it assumes the stop. A
 stop fills at the open, not at the stop price. Replaying the recorded session shows why it
 mattered: the real Buy signal in that recording runs into its stop, a trade the old simulator
 would have scored as a win.
+
+**Checking the strategy against what has actually worked.**
+Published intraday research on index futures and ETFs points the same way on a few things:
+trade with the intraday trend, measure it against the session VWAP (reset at the open), let
+winners run with a trailing stop rather than a small fixed target, and test against realistic
+costs and a random-direction benchmark, because many published day-trading edges are about
+the size of the spread. Comparing the bot against that found three quirks:
+- "VWAP" was a 14-bar rolling average (about 70 minutes), not the session VWAP traders mean.
+- The reward:risk gate measured against a second target that is always 2.5R by construction,
+  so it could never reject a trade.
+- The simulator traded 2 contracts while live is capped at 1, doubling sim P&L.
+All three are fixed. The exit idea (a VWAP trailing stop) is not switched on: it's one of the
+variants `backtest.py --compare` measures on real history first.
 
 **Crash recovery.**
 An early version lost position state on a mid-session restart. State now persists after every

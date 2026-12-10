@@ -45,7 +45,8 @@ UA = "trading-bot/1.0"
 
 PRODUCT_ROOT = {"MNQ": "MNQ", "MES": "MES"}
 _TF_INTERVAL = {"5min": "5m", "15min": "15m", "1hour": "1h", "1day": "1d"}
-_TF_LOOKBACK_HOURS = {"5min": 6, "15min": 18, "1hour": 72, "1day": 24 * 400}
+# 5min: 9h so a 100-bar request covers the whole RTH session (session VWAP)
+_TF_LOOKBACK_HOURS = {"5min": 9, "15min": 18, "1hour": 72, "1day": 24 * 400}
 
 _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 

@@ -140,6 +140,47 @@ def _save_state(state):
         print(f"Warning: could not save sim state: {e}")
 
 
+def resolve_bar(direction, stop, target, o, h, l):
+    """Does this bar close the trade? Returns (reason, raw_exit_price) or None.
+
+    Shared by the observe-mode simulator and backtest.py so both apply the
+    same, pessimistic rules:
+      - bar opens beyond the stop      -> stop, filled at the open
+      - stop touched (even if target was too, order unknown) -> stop
+      - target touched                 -> target
+    `target` may be None (trailing-stop exits with no fixed target).
+    """
+    buy = direction == "Buy"
+    if (buy and o <= stop) or (not buy and o >= stop):
+        return ("stop", o)
+    if (l <= stop) if buy else (h >= stop):
+        return ("stop", stop)
+    if target is not None and ((h >= target) if buy else (l <= target)):
+        return ("target", target)
+    return None
+
+
+def exit_fill(symbol, direction, reason, raw_exit):
+    """Exit price after slippage: stops 2 ticks against, targets none
+    (resting limit), market closes 1 tick against."""
+    size = TICK_SIZE.get(symbol, 0.25)
+    if reason == "target":
+        return round(raw_exit, 2)
+    ticks = SLIPPAGE_TICKS.get(symbol, {"stop": 2, "entry": 1})["stop" if reason == "stop" else "entry"]
+    off = ticks * size
+    return round(raw_exit - off if direction == "Buy" else raw_exit + off, 2)
+
+
+def entry_fill(symbol, direction, price):
+    """Market entry: 1 tick against."""
+    off = SLIPPAGE_TICKS.get(symbol, {"entry": 1})["entry"] * TICK_SIZE.get(symbol, 0.25)
+    return round(price + off if direction == "Buy" else price - off, 2)
+
+
+def round_trip_commission(symbol, quantity):
+    return round(COMMISSION_PER_SIDE.get(symbol, 0.74) * 2 * quantity, 2)
+
+
 def _bar_epoch(ts):
     """Bar start as epoch seconds. Naive timestamps are UTC (tastytrade)."""
     t = pd.Timestamp(ts)
@@ -355,15 +396,9 @@ class TradeSimulator:
                 continue
             o, h, l, c = (float(row["open"]), float(row["high"]),
                           float(row["low"]), float(row["close"]))
-            # Opened beyond the stop: the stop fills at the open, not the stop.
-            if (buy and o <= stop) or (not buy and o >= stop):
-                return self._close(symbol, o, "stop", ts)
-            hit_stop   = l <= stop if buy else h >= stop
-            hit_target = h >= target if buy else l <= target
-            if hit_stop:              # both in one bar -> assume stop came first
-                return self._close(symbol, stop, "stop", ts)
-            if hit_target:
-                return self._close(symbol, target, "target", ts)
+            hit = resolve_bar(pos["direction"], stop, target, o, h, l)
+            if hit:
+                return self._close(symbol, hit[1], hit[0], ts)
             pos["peak_price"] = max(pos["peak_price"], h) if buy else min(pos["peak_price"], l)
             pos["last_price"] = c
         _save_state(self.state)

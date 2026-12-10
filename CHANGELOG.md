@@ -4,6 +4,31 @@ All notable changes to this project. Dates are when the change landed on `main`.
 
 ## [Unreleased]
 
+### Added
+- **`backtest.py`.** Replays the live rules on real tastytrade 5-min MNQ/MES history:
+  entry windows and opening-range wait, Friday cutoff, `strategy.generate_signal()`, MNQ/MES
+  agreement, cooldown, one position per symbol, daily trade/loss/profit-lock/losing-streak
+  limits, the safety gate's worst-case stop-risk budget and the 1-contract cap. Exits use the
+  simulator's rules via the shared `simulator.resolve_bar()`. Reports win rate, average R,
+  profit factor, end-of-day drawdown, best-day share, the Builder 25K pass rate for an
+  evaluation started on each day, and a random-direction benchmark. `--compare` runs preset
+  variants (before today's fixes, VWAP trailing exit, 2R target, trading until 15:55).
+  News blackouts aren't modelled (no historical calendar).
+
+### Changed
+- **Session VWAP.** `strategy.py` used `ta`'s 14-bar rolling VWAP (about 70 minutes). It now
+  uses the standard session VWAP, typical price weighted by volume from the 09:30 ET open,
+  DST-aware (`VWAP_MODE = "session"`; `"rolling"` kept for backtest comparison). The bot now
+  requests 100 five-minute bars, and tastytrade's 5-min lookback is 9 hours, so the whole
+  session is covered.
+- **Reward:risk check now does something.** It measured against target2, which is always
+  2.5R by construction, so it could never reject a trade. It now measures to target1 (the real
+  exit) and, with `RR_ROOM_CHECK`, caps the reward at a prior-day high (longs) or low (shorts)
+  sitting between entry and target. With the default 1.5R target and 1.5 minimum, that means
+  skipping trades whose target lies beyond yesterday's high/low.
+- **Sim size matches live.** The simulator traded up to 2 contracts (Flex limit) while live is
+  capped at `LIVE_MAX_CONTRACTS = 1`. It's now capped the same way.
+
 ### Fixed
 - **Simulator had no stop-loss exit.** Every sim trade was booked at target1 the moment the
   signal fired, so the simulator could never record a losing trade. A sim signal now opens a

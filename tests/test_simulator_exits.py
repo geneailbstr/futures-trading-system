@@ -291,3 +291,13 @@ def test_kill_switch_closes_sim_position(sim_loop, sim):
     bot._safety_close("MNQ")
     assert not sim.has_position("MNQ")
     assert sim.trades_today[0]["exit_reason"] == "kill switch"
+
+
+# ── sim size never exceeds what live would trade ─────────────────────────────
+
+def test_sim_size_capped_at_live_max(sim, monkeypatch):
+    monkeypatch.setattr(bot, "sim", sim)
+    sig = {"risk": 1.0}                                   # tiny stop -> big size
+    assert bot._sim_position_size("MNQ", sig, "TRENDING", 1.0, False, False) == config.LIVE_MAX_CONTRACTS
+    monkeypatch.setattr(config, "LIVE_MAX_CONTRACTS", 2)
+    assert bot._sim_position_size("MNQ", sig, "TRENDING", 1.0, False, False) == 2
