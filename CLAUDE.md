@@ -31,7 +31,8 @@ by a hiring manager.
 | `marketdata.py` | Candle assembly, resampling, forward-fill |
 | `tt_marketdata.py` | tastytrade OAuth + DXLink live feed |
 | `tv_feed.py` | TradingView webhook receiver (own service) + bar store + frames |
-| `simulator.py` | Backtest / observe-mode execution |
+| `simulator.py` | Observe-mode execution; `resolve_bar()` exit rules shared with the backtester |
+| `backtest.py` | Replays the live rules on real 5-min history; variants via `--set` / `--compare` |
 | `pmt.py` | PickMyTrade payload construction and send |
 | `safety.py` | Live-entry gate: kill switch, feed freshness/source, fill-blind stop-risk ledger, instance lock |
 | `pmt_bracket_test.py` | Guided Tradovate DEMO test for `dollar_sl` units and `close` behavior |
@@ -94,6 +95,16 @@ response, not assumed.
   contract vs. price points). `bot.py` sends points × point value × contracts.
   `SAFETY_SL_MODE` stays `"unverified"` until `pmt_bracket_test.py` has been run
   on a demo account; only change it from those results.
+
+## Strategy notes
+
+- VWAP is the **session** VWAP (resets 09:30 ET; `VWAP_MODE = "session"`).
+  The bot requests 100 five-minute bars so the whole session is covered.
+- Reward:risk is measured to target1 and capped by a prior-day high/low that
+  sits between entry and target (`RR_ROOM_CHECK`).
+- Judge strategy changes with `backtest.py` on real data (`--compare`, and the
+  random-direction benchmark) before changing defaults. Report its numbers as
+  they come out; never estimate results.
 
 ## Simulator rules
 
