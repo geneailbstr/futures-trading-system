@@ -5,6 +5,13 @@ All notable changes to this project. Dates are when the change landed on `main`.
 ## [Unreleased]
 
 ### Added
+- **Databento history for the backtester** (`backtest.py --fetch-databento --days 365`).
+  tastytrade's candle history stops at 8,000 bars (about six weeks), which gave the first
+  backtest only 4 trades. The new loader pulls 1-minute CME bars for the volume-rolled
+  continuous contract (`MNQ.v.0`, `MES.v.0`) and builds 5-minute bars from them. It quotes the
+  price first (free) and refuses to download above `--max-cost` (default $5) unless `--yes`.
+  Uses the existing `databento` dependency; no new packages. Contracts aren't back-adjusted,
+  so roll days (about four a year) show a price jump.
 - **`backtest.py`.** Replays the live rules on real tastytrade 5-min MNQ/MES history:
   entry windows and opening-range wait, Friday cutoff, `strategy.generate_signal()`, MNQ/MES
   agreement, cooldown, one position per symbol, daily trade/loss/profit-lock/losing-streak
