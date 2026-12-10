@@ -78,3 +78,44 @@ python backtest.py --fetch-databento --days 365     # once; quotes the price fir
 python research_backtest.py                        # all five + random benchmark
 python research_backtest.py --only orb5 --random 50
 ```
+
+## Round 2: pre-registered lab (`strategy_lab.py`)
+
+Round 1 on one year: only noise-area momentum made money (+$4,712 on MNQ,
+t 1.06; MES lost), matching an independent replication (NQ positive, ES not).
+ORB's direction beat random but its edge was about the size of costs. The
+rest lost.
+
+Round 2 searches for something that holds up, with the protections that make
+a search trustworthy:
+
+- **Fixed in advance:** seven candidates, every parameter, the stage dates and the
+  pass/fail rules, all in `strategy_lab.py`.
+- **Instrument:** MNQ is the decision instrument. MES is shown for context.
+- **Design:** June 2019 to 2023. Needs daily t ≥ 2.5, and random direction may match
+  it in at most 2 of 20 runs.
+- **Validation:** 2024–2025. Still profitable with t ≥ 1, and Builder 25K evaluations
+  started each day (1 MNQ) pass at least as often as they fail.
+- **Holdout:** the last 12 months, opened only for candidates that pass both.
+  Noise-area and ORB were already seen on this year in round 1, so for them it
+  isn't fully fresh.
+
+| Candidate | Rationale |
+|---|---|
+| `na` | Noise-area momentum as published |
+| `na_delay` | Enter one bar later if the signal bar already ran your way (Zarattini & Pagani 2026: 5-min streaks mean-revert; useful as an execution overlay) |
+| `na_hivol` | Only when the 14-day mean daily range is at or above its 252-day median (intraday momentum is stronger in volatile regimes) |
+| `orb` | 5-min ORB as published |
+| `orb_inplay` | Only when the first bar's volume is at least its 14-day average (Zarattini, Barbon & Aziz 2024: Stocks in Play, relative volume ≥ 100%) |
+| `orb_wide` | Only when the overnight range is at least its 14-day average (a pre-registered NQ study found ORB pays on wide-range days) |
+| `gao_combo` | Last half hour only when the first and 12th half-hour returns agree (Gao et al. 2018) |
+
+A known risk: a careful pre-registered ORB study on Nasdaq futures passed its
+development period, then failed all three of its registered out-of-sample
+conditions. Expect most or all candidates here to be rejected. That would
+be a real answer, not a failure of the method.
+
+```bash
+python backtest.py --fetch-databento --days 2600   # ~7 years; quotes the price first
+python strategy_lab.py
+```

@@ -63,6 +63,7 @@ class Session:
     bars: pd.DataFrame             # RTH 5-min bars, index = "HH:MM" bar start (ET)
     prev_close: float | None       # previous session's 16:00 close
     vwap: pd.Series                # session VWAP at each bar's close
+    overnight_range: float | None = None   # Globex high-low from 18:00 ET to the 09:30 open
 
     @property
     def open(self):
@@ -83,6 +84,11 @@ def sessions(df5):
     et = df5.index.tz_localize("UTC").tz_convert(ET)
     hhmm = et.strftime("%H:%M")
     rth = (hhmm >= "09:30") & (hhmm < "16:00") & (et.weekday < 5)
+    # Overnight session for each trading day: 18:00 ET the evening before -> 09:25 bar.
+    on = (hhmm < "09:30") | (hhmm >= "18:00")
+    on_day = (et + pd.to_timedelta((et.hour >= 18).astype(int), unit="D")).date
+    on_df = df5[on].assign(day=on_day[on])
+    on_rng = (on_df.groupby("day")["high"].max() - on_df.groupby("day")["low"].min()).to_dict()
     df = df5[rth].copy()
     df["hhmm"] = hhmm[rth]
     df["day"] = et[rth].date
@@ -94,7 +100,7 @@ def sessions(df5):
         if complete:
             typical = (g["high"] + g["low"] + g["close"]) / 3
             vwap = (typical * g["volume"]).cumsum() / g["volume"].cumsum().where(lambda v: v > 0)
-            out.append(Session(day, g, prev_close, vwap))
+            out.append(Session(day, g, prev_close, vwap, on_rng.get(day)))
         prev_close = float(g["close"].iloc[-1])
     return out
 
@@ -140,21 +146,34 @@ CHECKS = [f"{h:02d}:{m:02d}" for h in range(10, 16) for m in (0, 30)]   # 10:00 
 LOOKBACK = 14
 
 
-def noise_area(sym, sess_list, rng=None):
+def noise_area(sym, sess_list, rng=None, delay_after_run=False, vol_gate=False):
     """sigma(HH:MM) = mean |close(HH:MM)/open - 1| over the previous 14 sessions.
     Upper = max(open, prev close)*(1+sigma), lower = min(...)*(1-sigma).
     At each HH:00/HH:30 from 10:00 to 15:30, on the close of the bar ending
     then: above upper -> long, below lower -> short; a long exits below
     max(upper, VWAP), a short above min(lower, VWAP). Fills at the next bar's
-    open; flat at 16:00."""
+    open; flat at 16:00.
+
+    Options (off = as published; used by strategy_lab.py):
+      delay_after_run  if the bar that triggered an entry already moved in the
+                       trade's direction, enter one bar later (short-horizon
+                       mean reversion as an execution overlay, Zarattini &
+                       Pagani 2026).
+      vol_gate         trade only when the mean daily range of the last 14
+                       sessions is at or above its median over the last 252."""
     trades = []
     moves = {t: [] for t in CHECKS}                      # rolling |move| per check time
+    ranges = []                                          # daily (high-low)/open, for vol_gate
     for s in sess_list:
         o, pc = s.open, s.prev_close
+        gate_ok = True
+        if vol_gate:
+            gate_ok = (len(ranges) >= 252 and
+                       statistics.mean(ranges[-14:]) >= statistics.median(ranges[-252:]))
         sigma = {t: statistics.mean(moves[t][-LOOKBACK:]) for t in CHECKS
                  if len(moves[t]) >= LOOKBACK}
         sig, side, entry = 0, 0, None      # strategy's position; traded side (random in benchmark)
-        if pc is not None and len(sigma) == len(CHECKS):
+        if gate_ok and pc is not None and len(sigma) == len(CHECKS):
             for t in CHECKS:
                 c, fill = s.close_at(t), s.open_at(t)
                 if c is None or fill is None:
@@ -178,10 +197,18 @@ def noise_area(sym, sess_list, rng=None):
                                              "reverse" if want else "trail"))
                     sig = want
                     if sig != 0:
-                        side, entry = _pick(sig, rng), (t, fill)
+                        et_, efill = t, fill
+                        if delay_after_run:
+                            sb = s.bars.loc[end_bar] if end_bar in s.bars.index else None
+                            nxt = (pd.Timestamp(f"2000-01-01 {t}") + pd.Timedelta(minutes=5)).strftime("%H:%M")
+                            if sb is not None and (float(sb["close"]) - float(sb["open"])) * sig > 0 \
+                                    and nxt in s.bars.index and nxt < "16:00":
+                                et_, efill = nxt, float(s.bars.loc[nxt, "open"])
+                        side, entry = _pick(sig, rng), (et_, efill)
             if sig != 0:
                 trades.append(_trade(sym, s.day, side, entry[0], entry[1], "16:00",
                                      float(s.bars["close"].iloc[-1]), "close"))
+        ranges.append((float(s.bars["high"].max()) - float(s.bars["low"].min())) / o)
         for t in CHECKS:                                 # today's moves feed tomorrow's sigma
             c = s.close_at(t)
             if c is not None:
@@ -225,13 +252,32 @@ def first_half(sym, sess_list, rng=None):
 ORB_TARGET_R = 10
 
 
-def orb5(sym, sess_list, rng=None):
+def orb5(sym, sess_list, rng=None, rvol_min=None, wide_overnight=False):
     """First 5-min candle up -> long at the 09:35 open, down -> short, doji ->
     no trade. Stop at the candle's low (long) / high (short); target 10x the
-    entry-to-stop distance; otherwise exit at 16:00."""
+    entry-to-stop distance; otherwise exit at 16:00.
+
+    Options (off = as published; used by strategy_lab.py):
+      rvol_min         trade only if the first 5-min bar's volume is at least
+                       rvol_min x its average over the previous 14 sessions
+                       ("in play", Zarattini, Barbon & Aziz 2024).
+      wide_overnight   trade only if the overnight range is at least its
+                       average over the previous 14 sessions (expected wide day)."""
     trades = []
+    first_vols, on_ranges = [], []
     for s in sess_list:
         first = s.bars.iloc[0]
+        fv, onr = float(first["volume"]), s.overnight_range
+        skip = False
+        if rvol_min is not None:
+            skip = len(first_vols) < 14 or fv < rvol_min * statistics.mean(first_vols[-14:])
+        if wide_overnight and not skip:
+            past = [r for r in on_ranges[-14:] if r is not None]
+            skip = onr is None or len(past) < 14 or onr < statistics.mean(past)
+        first_vols.append(fv)
+        on_ranges.append(onr)
+        if skip:
+            continue
         entry = s.open_at("09:35")
         if entry is None or first["close"] == first["open"]:
             continue

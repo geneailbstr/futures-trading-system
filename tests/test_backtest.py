@@ -325,3 +325,12 @@ def test_random_benchmark_uses_the_same_overrides(tmp_path, monkeypatch):
                    "--exit", "vwap_trail", "--random", "1"])
     assert seen == [("usd_per_order", "vwap_trail")]
     assert config.SAFETY_SL_MODE == "unverified"          # restored afterwards
+
+
+def test_databento_downloads_a_year_at_a_time(tmp_path):
+    fake = _FakeDatabento(cost=1.0)
+    backtest.fetch_databento(["MNQ"], 800, str(tmp_path), client=fake)
+    assert len(fake.requests) == 3                       # 366 + 366 + 68 days
+    spans = [(r["start"], r["end"]) for r in fake.requests]
+    assert spans[0][0] == fake.quote["start"] and spans[-1][1] == fake.quote["end"]
+    assert all(a[1] == b[0] for a, b in zip(spans, spans[1:]))   # contiguous, no gaps
