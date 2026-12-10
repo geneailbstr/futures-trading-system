@@ -19,6 +19,7 @@ generate_signal operates under live).
 import os
 
 import pandas as pd
+import numpy as np
 import pytest
 
 import config
@@ -362,3 +363,97 @@ def test_too_few_bars_reads_as_ranging_and_blocks():
     short5 = sub5.tail(25)          # detect_market_regime needs 30 bars
     assert strategy.detect_market_regime(short5) == "RANGING"
     assert strategy.generate_signal(short5, sub15, "MNQ", None, None, verbose=False) is None
+
+
+# ─────────────────────────────────────────
+# Session VWAP (resets at 09:30 ET)
+# ─────────────────────────────────────────
+
+def _session_bars(start_utc, n, price=100.0):
+    idx = pd.date_range(start_utc, periods=n, freq="5min")
+    rows = [(price + i, price + i + 1, price + i - 1, price + i, 1000.0 + 10 * i) for i in range(n)]
+    return pd.DataFrame(rows, index=idx, columns=["open", "high", "low", "close", "volume"])
+
+
+def test_session_vwap_resets_at_the_0930_et_open():
+    # Winter (EST, UTC-5): 09:30 ET = 14:30 UTC. Bars 13:30-15:25 UTC.
+    df = _session_bars("2026-12-10 13:30", 24)
+    vwap = strategy.session_vwap(df)
+    first_rth = df.index.get_loc(pd.Timestamp("2026-12-10 14:30"))
+    typical = (df["high"] + df["low"] + df["close"]) / 3
+    assert vwap.iloc[first_rth] == pytest.approx(typical.iloc[first_rth])   # fresh session
+    rth = slice(first_rth, None)
+    manual = (typical[rth] * df["volume"][rth]).cumsum() / df["volume"][rth].cumsum()
+    assert vwap.iloc[rth].values == pytest.approx(manual.values)
+
+
+def test_session_vwap_follows_daylight_saving():
+    # Summer (EDT, UTC-4): 09:30 ET = 13:30 UTC.
+    df = _session_bars("2026-08-05 12:30", 24)
+    keys = strategy.session_keys(df.index)
+    assert keys[df.index.get_loc(pd.Timestamp("2026-08-05 13:25"))].endswith("E")
+    assert keys[df.index.get_loc(pd.Timestamp("2026-08-05 13:30"))] == "2026-08-05R"
+
+
+def test_session_vwap_same_for_naive_utc_and_tz_aware_index():
+    df = _session_bars("2026-12-10 13:30", 24)
+    aware = df.tz_localize("UTC").tz_convert("America/New_York")
+    assert strategy.session_vwap(df).values == pytest.approx(strategy.session_vwap(aware).values)
+
+
+def test_vwap_mode_switch(monkeypatch):
+    df = _session_bars("2026-12-10 13:30", 40)
+    monkeypatch.setattr(config, "VWAP_MODE", "session")
+    session = strategy.calculate_indicators(df.copy())["vwap"]
+    monkeypatch.setattr(config, "VWAP_MODE", "rolling")
+    rolling = strategy.calculate_indicators(df.copy())["vwap"]
+    assert not np.allclose(session.values[-5:], rolling.values[-5:])
+
+
+def test_vwap_default_is_session():
+    assert config.VWAP_MODE == "session"
+
+
+# ─────────────────────────────────────────
+# Reward:risk — measured to target1, capped by a prior-day level in the way
+# ─────────────────────────────────────────
+
+def test_rr_passes_at_exactly_target1():
+    ok, _ = strategy._reward_risk_ok(100.0, 10.0, 115.0, None, "long")
+    assert ok          # 1.5R target vs 1.5 minimum, despite float rounding
+
+
+def test_prior_day_high_between_entry_and_target_rejects_long():
+    ok, reason = strategy._reward_risk_ok(100.0, 10.0, 115.0, 108.0, "long")
+    assert not ok and "prior-day high" in reason
+
+
+def test_prior_day_high_beyond_target_is_fine():
+    assert strategy._reward_risk_ok(100.0, 10.0, 115.0, 130.0, "long")[0]
+
+
+def test_prior_day_low_between_entry_and_target_rejects_short():
+    ok, reason = strategy._reward_risk_ok(100.0, 10.0, 85.0, 92.0, "short")
+    assert not ok and "prior-day low" in reason
+
+
+def test_room_check_can_be_switched_off(monkeypatch):
+    monkeypatch.setattr(config, "RR_ROOM_CHECK", False)
+    assert strategy._reward_risk_ok(100.0, 10.0, 115.0, 108.0, "long")[0]
+
+
+def test_target1_below_minimum_rejects(monkeypatch):
+    monkeypatch.setattr(config, "MIN_RR_RATIO", 2.0)
+    assert not strategy._reward_risk_ok(100.0, 10.0, 115.0, None, "long")[0]
+
+
+def test_real_long_rejected_when_prior_high_caps_it():
+    sub5, sub15 = _as_of(LONG_SIGNAL_IDX)
+    sig = strategy.generate_signal(sub5.copy(), sub15.copy(), "MNQ", None, None, verbose=False)
+    blocker = sig["entry"] + sig["risk"] * 0.75          # inside the target, >5 pts away
+    assert blocker - sig["entry"] > config.PREV_DAY_BUFFER
+    assert strategy.generate_signal(sub5.copy(), sub15.copy(), "MNQ", blocker, None,
+                                    verbose=False) is None
+    clear = sig["target1"] + 20
+    assert strategy.generate_signal(sub5.copy(), sub15.copy(), "MNQ", clear, None,
+                                    verbose=False) is not None

@@ -72,6 +72,10 @@ ATR_PERIOD            = 14
 ATR_STOP_MULTIPLIER   = 1.5      # stop = 1.5x ATR from entry
 ADX_PERIOD            = 14
 ADX_TREND_THRESHOLD   = 25       # ADX above this = trending market
+VWAP_MODE             = "session"  # "session" = reset at 09:30 ET each day (standard);
+                                   # "rolling" = old 14-bar rolling VWAP (backtest comparison only)
+RR_ROOM_CHECK         = True     # reward:risk uses target1, capped by a prior-day
+                                 # high/low sitting between entry and target
 PROFIT_TARGET_1       = 1.5      # first target at 1.5x risk
 PROFIT_TARGET_2       = 2.5      # second target at 2.5x risk
 

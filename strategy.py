@@ -54,6 +54,33 @@ def detect_market_regime(df):
 
 
 # ─────────────────────────────────────────
+# SESSION VWAP
+# ─────────────────────────────────────────
+def session_keys(index):
+    """Label each bar with the session its VWAP accumulates over.
+
+    Regular trading hours (09:30-16:00 ET) are one session per day. Bars
+    outside RTH belong to that Globex day's extended session (Globex days
+    start at 18:00 ET). Naive timestamps are UTC, as tt_marketdata builds them.
+    """
+    idx = pd.DatetimeIndex(index)
+    et  = (idx.tz_localize("UTC") if idx.tz is None else idx).tz_convert(ET)
+    minutes = et.hour * 60 + et.minute
+    rth = (minutes >= 9 * 60 + 30) & (minutes < 16 * 60)
+    globex_day = (et + pd.to_timedelta((et.hour >= 18).astype(int), unit="D")).date
+    return [f"{d}{'R' if r else 'E'}" for d, r in zip(globex_day, rth)]
+
+
+def session_vwap(df):
+    """Cumulative VWAP of typical price (H+L+C)/3, reset at each session."""
+    typical = (df["high"] + df["low"] + df["close"]) / 3.0
+    keys    = session_keys(df.index)
+    pv  = (typical * df["volume"]).groupby(keys).cumsum()
+    vol = df["volume"].groupby(keys).cumsum()
+    return (pv / vol.where(vol > 0)).astype(float)
+
+
+# ─────────────────────────────────────────
 # TECHNICAL INDICATORS
 # ─────────────────────────────────────────
 def calculate_indicators(df):
@@ -89,10 +116,17 @@ def calculate_indicators(df):
             df["close"], window=config.RSI_PERIOD
         ).rsi()
 
-        # VWAP (volume weighted average price)
-        df["vwap"] = ta.volume.VolumeWeightedAveragePrice(
-            df["high"], df["low"], df["close"], df["volume"]
-        ).volume_weighted_average_price()
+        # VWAP. "session" (default) is the standard day-trading VWAP: volume-
+        # weighted typical price accumulated from the 09:30 ET open and reset
+        # every day. "rolling" is the old behaviour — ta's 14-bar rolling VWAP
+        # (~70 minutes on 5-min bars), which is NOT what "above VWAP" usually
+        # means. Kept only so the backtester can compare the two.
+        if getattr(config, "VWAP_MODE", "session") == "rolling":
+            df["vwap"] = ta.volume.VolumeWeightedAveragePrice(
+                df["high"], df["low"], df["close"], df["volume"]
+            ).volume_weighted_average_price()
+        else:
+            df["vwap"] = session_vwap(df)
 
         # Volume average — MEDIAN, not mean. Diagnostic logs on 2026-06-25/26
         # showed legitimate bars (60K-540K volume) consistently rejected
@@ -189,10 +223,10 @@ def generate_signal(df_5min, df_15min, symbol, prev_high, prev_low, verbose=True
                 t1    = price + (risk * config.PROFIT_TARGET_1)
                 t2    = price + (risk * config.PROFIT_TARGET_2)
 
-                if risk <= 0 or (t2 - price) / risk < config.MIN_RR_RATIO:
+                rr_ok, rr_reason = _reward_risk_ok(price, risk, t1, prev_high, "long")
+                if not rr_ok:
                     if verbose:
-                        print(f"   [{symbol}] REJECT long: R:R {((t2-price)/risk if risk>0 else 0):.2f} "
-                              f"below minimum {config.MIN_RR_RATIO}")
+                        print(f"   [{symbol}] REJECT long: {rr_reason}")
                     return None
 
                 if verbose:
@@ -221,10 +255,10 @@ def generate_signal(df_5min, df_15min, symbol, prev_high, prev_low, verbose=True
                 t1    = price - (risk * config.PROFIT_TARGET_1)
                 t2    = price - (risk * config.PROFIT_TARGET_2)
 
-                if risk <= 0 or (price - t2) / risk < config.MIN_RR_RATIO:
+                rr_ok, rr_reason = _reward_risk_ok(price, risk, t1, prev_low, "short")
+                if not rr_ok:
                     if verbose:
-                        print(f"   [{symbol}] REJECT short: R:R {((price-t2)/risk if risk>0 else 0):.2f} "
-                              f"below minimum {config.MIN_RR_RATIO}")
+                        print(f"   [{symbol}] REJECT short: {rr_reason}")
                     return None
 
                 if verbose:
@@ -254,6 +288,28 @@ def generate_signal(df_5min, df_15min, symbol, prev_high, prev_low, verbose=True
     except Exception as e:
         print(f"❌ Signal generation error for {symbol}: {e}")
         return None
+
+
+def _reward_risk_ok(price, risk, target, level, side):
+    """Reward:risk measured against the trade's real exit (target1), capped by
+    the prior-day high (longs) or low (shorts) when it sits between entry and
+    target — price often stalls there. The old check measured against target2,
+    which is always 2.5R by construction, so it could never reject anything.
+    Returns (ok, reason_if_rejected)."""
+    if risk <= 0:
+        return False, "non-positive risk"
+    reward = abs(target - price)
+    if getattr(config, "RR_ROOM_CHECK", True) and level is not None:
+        in_the_way = (price < level < target) if side == "long" else (target < level < price)
+        if in_the_way:
+            reward = abs(level - price)
+    rr = reward / risk
+    if rr < config.MIN_RR_RATIO - 1e-9:      # tolerance: 1.5R can compute as 1.4999…
+        what = ("prior-day high" if side == "long" else "prior-day low")
+        why = (f"{what} {level} caps the move at {rr:.2f}R"
+               if reward != abs(target - price) else f"R:R {rr:.2f}")
+        return False, f"{why} — below minimum {config.MIN_RR_RATIO}"
+    return True, ""
 
 
 def _confirm_long(rsi, price, vwap, volume, vol_avg, prev_high):
@@ -414,9 +470,9 @@ def detect_gap(df_daily):
 # ─────────────────────────────────────────
 # SESSION CHECK
 # ─────────────────────────────────────────
-def in_trading_window():
-    """Check if current time is in a valid trading window"""
-    now = datetime.now(ET).strftime("%H:%M")
+def in_trading_window(at=None):
+    """Check if current time (or `at`, an ET datetime) is in a trading window"""
+    now = (at or datetime.now(ET)).strftime("%H:%M")
 
     morning   = config.MORNING_START   <= now <= config.MORNING_END
     afternoon = config.AFTERNOON_START <= now <= config.AFTERNOON_END
@@ -438,9 +494,9 @@ def is_friday():
     return datetime.now(ET).weekday() == 4
 
 
-def past_friday_cutoff():
-    now = datetime.now(ET).strftime("%H:%M")
-    return is_friday() and now >= config.FRIDAY_CUTOFF
+def past_friday_cutoff(at=None):
+    at = at or datetime.now(ET)
+    return at.weekday() == 4 and at.strftime("%H:%M") >= config.FRIDAY_CUTOFF
 
 
 def is_opex_friday():
