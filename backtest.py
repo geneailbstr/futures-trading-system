@@ -254,6 +254,8 @@ def generate_events(markets, progress=True):
     for sym, m in markets.items():
         n = len(m.df5)
         for i in range(n):
+            if progress and i and i % 5000 == 0:
+                print(f"   {sym}: {i}/{n} bars scanned", file=sys.stderr, flush=True)
             et = m.et_close[i]
             if not _eligible(et):
                 continue
@@ -271,8 +273,6 @@ def generate_events(markets, progress=True):
             sig = strategy.generate_signal(df5.copy(), df15.copy(), sym, ph, pl, verbose=False)
             if sig:
                 events.setdefault(close_utc, {})[sym] = sig
-            if progress and i % 2000 == 0:
-                print(f"   {sym}: {i}/{n} bars scanned", file=sys.stderr)
     return events
 
 
