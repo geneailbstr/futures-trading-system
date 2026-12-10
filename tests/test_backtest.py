@@ -242,3 +242,86 @@ def test_cli_compare_runs(tmp_path, capsys):
 def test_cli_without_data_explains(tmp_path):
     with pytest.raises(SystemExit, match="--fetch"):
         backtest.main(["--data-dir", str(tmp_path)])
+
+
+# ── Databento loader (stub client: no network, no credits) ───────────────────
+
+class _FakeDatabento:
+    def __init__(self, cost=1.25):
+        self.cost, self.requests = cost, []
+        outer = self
+
+        class Meta:
+            def get_dataset_range(self, dataset):
+                return {"start": "2010-06-06T00:00:00Z", "end": "2026-12-09T00:00:00Z"}
+
+            def get_cost(self, **kw):
+                outer.quote = kw
+                return outer.cost
+
+        class TS:
+            def get_range(self, **kw):
+                outer.requests.append(kw)
+
+                class Store:
+                    def to_df(self_inner):
+                        idx = pd.date_range("2026-12-08 15:00", periods=12, freq="1min", tz="UTC",
+                                            name="ts_event")
+                        idx = idx.delete(6)                      # a minute with no trades
+                        px = [100.0 + i for i in range(len(idx))]
+                        return pd.DataFrame({"open": px, "high": [p + 1 for p in px],
+                                             "low": [p - 1 for p in px], "close": px,
+                                             "volume": [10] * len(idx), "symbol": "MNQZ6"},
+                                            index=idx)
+                return Store()
+
+        self.metadata, self.timeseries = Meta(), TS()
+
+
+def test_databento_builds_5min_bars(tmp_path):
+    fake = _FakeDatabento()
+    out = backtest.fetch_databento(["MNQ"], 30, str(tmp_path), client=fake)
+    df = out["MNQ"]
+    assert list(df.index) == [pd.Timestamp("2026-12-08 15:00"), pd.Timestamp("2026-12-08 15:05"),
+                              pd.Timestamp("2026-12-08 15:10")]
+    first = df.iloc[0]
+    assert (first["open"], first["high"], first["low"], first["close"], first["volume"]) == \
+        (100.0, 105.0, 99.0, 104.0, 50.0)
+    assert df.iloc[1]["volume"] == 40.0                 # 15:06 had no trades
+    assert df.index.tz is None                          # naive UTC, like tastytrade data
+    assert (tmp_path / "MNQ_5min.csv").exists()
+    assert fake.quote["symbols"] == ["MNQ.v.0"] and fake.quote["schema"] == "ohlcv-1m"
+    assert fake.quote["end"] == "2026-12-09" and fake.quote["start"] == "2026-11-09"
+
+
+def test_databento_stops_above_cost_cap(tmp_path):
+    fake = _FakeDatabento(cost=12.0)
+    with pytest.raises(SystemExit, match="--yes"):
+        backtest.fetch_databento(["MNQ"], 365, str(tmp_path), max_cost=5.0, client=fake)
+    assert fake.requests == []                          # nothing downloaded
+    backtest.fetch_databento(["MNQ"], 365, str(tmp_path), max_cost=5.0, yes=True, client=fake)
+    assert len(fake.requests) == 1
+
+
+def test_databento_needs_a_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATABENTO_API_KEY", None, raising=False)
+    with pytest.raises(SystemExit, match="DATABENTO_API_KEY"):
+        backtest.fetch_databento(["MNQ"], 30, str(tmp_path))
+
+
+def test_random_benchmark_uses_the_same_overrides(tmp_path, monkeypatch):
+    for s, df in synth(days=4).items():
+        df.to_csv(tmp_path / f"{s}_5min.csv")
+    seen = []
+    real = backtest.random_benchmark
+
+    def spy(markets, events, seeds, exit_mode="target"):
+        seen.append((config.SAFETY_SL_MODE, exit_mode))
+        return real(markets, events, seeds, exit_mode)
+    monkeypatch.setattr(backtest, "random_benchmark", spy)
+    monkeypatch.setattr(backtest, "summarize", lambda t: {"trades": len(t), "avg_r": 0.0})
+    monkeypatch.setattr(backtest, "_fmt", lambda s: [])
+    backtest.main(["--data-dir", str(tmp_path), "--set", "SAFETY_SL_MODE=usd_per_order",
+                   "--exit", "vwap_trail", "--random", "1"])
+    assert seen == [("usd_per_order", "vwap_trail")]
+    assert config.SAFETY_SL_MODE == "unverified"          # restored afterwards

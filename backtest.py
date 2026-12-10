@@ -15,6 +15,7 @@ and sentiment (off). Results are a research tool, not a forecast.
 Run on the VPS (the tastytrade credentials live there):
 
     python backtest.py --fetch --days 60     # pull history into backtest_data/
+    python backtest.py --fetch-databento --days 365   # longer history (Databento credits)
     python backtest.py                       # current settings on cached data
     python backtest.py --compare             # current vs variants + random benchmark
     python backtest.py --set PROFIT_TARGET_1=2.0 --exit vwap_trail
@@ -76,6 +77,68 @@ def fetch_history(symbols, days, data_dir=DATA_DIR, timeout=120):
         out[sym] = df
         print(f"   {sym} ({resolved[sym]}): {len(df)} bars, "
               f"{df.index[0]} -> {df.index[-1]} UTC")
+    return out
+
+
+DATABENTO_DATASET = "GLBX.MDP3"
+# ".v.0" = continuous front contract chosen by volume, so the series follows the
+# contract people actually trade and rolls when volume moves (no back-adjustment:
+# expect a price jump on roll days, about four times a year).
+DATABENTO_SYMBOLS = {"MNQ": "MNQ.v.0", "MES": "MES.v.0"}
+
+
+def minute_to_5min(df1):
+    """1-minute bars -> 5-minute bars. Minutes with no trades simply have no
+    1-min bar; a 5-min bucket is kept if any minute in it traded."""
+    g = df1.resample("5min", label="left", closed="left")
+    out = g.agg({"open": "first", "high": "max", "low": "min",
+                 "close": "last", "volume": "sum"})
+    return out[g.size() > 0].dropna()
+
+
+def fetch_databento(symbols, days, data_dir=DATA_DIR, max_cost=5.0, yes=False, client=None):
+    """Pull 1-min CME bars from Databento Historical, build 5-min bars, cache as
+    CSV. Quotes the price first (free) and stops above `max_cost` unless `yes`."""
+    if client is None:
+        key = getattr(config, "DATABENTO_API_KEY", None)
+        if not key:
+            raise SystemExit("DATABENTO_API_KEY is not set in .env")
+        try:
+            import databento as db
+        except ImportError:
+            raise SystemExit("databento isn't installed: /root/botenv/bin/pip install databento==0.80.0")
+        client = db.Historical(key)
+
+    avail_end = pd.Timestamp(client.metadata.get_dataset_range(dataset=DATABENTO_DATASET)["end"])
+    end = min(avail_end.tz_convert("UTC") if avail_end.tzinfo else avail_end.tz_localize("UTC"),
+              pd.Timestamp.now(tz="UTC")).floor("D")
+    start = end - pd.Timedelta(days=days)
+    query = dict(dataset=DATABENTO_DATASET, schema="ohlcv-1m", stype_in="continuous",
+                 start=start.strftime("%Y-%m-%d"), end=end.strftime("%Y-%m-%d"))
+    db_syms = [DATABENTO_SYMBOLS.get(s, f"{s}.v.0") for s in symbols]
+
+    cost = float(client.metadata.get_cost(symbols=db_syms, **query))
+    print(f"Databento quote: {', '.join(db_syms)} 1-min bars {query['start']} -> "
+          f"{query['end']}: ${cost:.2f}")
+    if cost > max_cost and not yes:
+        raise SystemExit(f"That's above the ${max_cost:.2f} cap. Re-run with --yes to "
+                         f"download, or ask for fewer --days.")
+
+    os.makedirs(data_dir, exist_ok=True)
+    out = {}
+    for sym, db_sym in zip(symbols, db_syms):
+        df1 = client.timeseries.get_range(symbols=[db_sym], **query).to_df()
+        if df1 is None or df1.empty:
+            print(f"   {sym}: no bars returned")
+            continue
+        df1 = df1[["open", "high", "low", "close", "volume"]].astype(float)
+        df1 = _naive_utc(df1)
+        df5 = minute_to_5min(df1)
+        df5.index.name = "timestamp"
+        df5.to_csv(os.path.join(data_dir, f"{sym}_5min.csv"))
+        out[sym] = df5
+        print(f"   {sym} ({db_sym}): {len(df5)} five-minute bars, "
+              f"{df5.index[0]} -> {df5.index[-1]} UTC")
     return out
 
 
@@ -499,7 +562,13 @@ def run(markets, sets, exit_mode, cache, label, out_dir=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fetch", action="store_true", help="pull history from tastytrade first")
-    ap.add_argument("--days", type=int, default=60)
+    ap.add_argument("--fetch-databento", action="store_true",
+                    help="pull longer history from Databento (uses credits; quotes first)")
+    ap.add_argument("--days", type=int, default=None,
+                    help="history to fetch (default 60 for tastytrade, 365 for Databento)")
+    ap.add_argument("--max-cost", type=float, default=5.0,
+                    help="Databento: stop if the quote is above this many USD (default 5)")
+    ap.add_argument("--yes", action="store_true", help="Databento: download even above --max-cost")
     ap.add_argument("--data-dir", default=DATA_DIR)
     ap.add_argument("--set", action="append", metavar="KEY=VALUE", help="override a config value")
     ap.add_argument("--exit", choices=["target", "vwap_trail"], default="target")
@@ -509,8 +578,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     symbols = list(config.INSTRUMENTS)
-    hist = fetch_history(symbols, args.days, args.data_dir) if args.fetch \
-        else load_history(symbols, args.data_dir)
+    if args.fetch_databento:
+        hist = fetch_databento(symbols, args.days or 365, args.data_dir, args.max_cost, args.yes)
+    elif args.fetch:
+        hist = fetch_history(symbols, args.days or 60, args.data_dir)
+    else:
+        hist = load_history(symbols, args.data_dir)
     missing = [s for s in symbols if s not in hist]
     if missing:
         raise SystemExit(f"No data for {missing}. Run with --fetch first (on the VPS).")
@@ -521,6 +594,7 @@ def main(argv=None):
     print("Assumes 1 contract (LIVE_MAX_CONTRACTS), slippage + commission, no news blackout.")
 
     cache = {}
+    bench_sets, bench_exit = {}, "target"
     if args.compare:
         results = []
         for label, sets, mode in COMPARE:
@@ -535,10 +609,12 @@ def main(argv=None):
         label = "custom: " + (", ".join(f"{k}={v}" for k, v in sets.items()) or "current settings") \
             + ("" if args.exit == "target" else f", exit={args.exit}")
         current, current_events = run(markets, sets, args.exit, cache, label, args.data_dir)
+        bench_sets, bench_exit = sets, args.exit
         seeds = args.random or 0
 
     if seeds and current.get("trades"):
-        rs = random_benchmark(markets, current_events, seeds)
+        with overrides(bench_sets):       # same settings and exits as the run it's judging
+            rs = random_benchmark(markets, current_events, seeds, bench_exit)
         if rs:
             better = sum(r >= current["avg_r"] for r in rs)
             print(f"\n── random-direction benchmark ({len(rs)} runs, same entries and brackets)")
