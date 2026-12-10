@@ -5,6 +5,24 @@ All notable changes to this project. Dates are when the change landed on `main`.
 ## [Unreleased]
 
 ### Added
+- **`strategy_lab.py`: a pre-registered search for an edge on MNQ.** Seven candidates, each
+  with a published rationale and parameters fixed before looking at new data:
+  - noise-area momentum (as published)
+  - noise-area with a one-bar entry delay after a run (Zarattini & Pagani fast-alpha overlay)
+  - noise-area in high-volatility regimes only
+  - 5-min ORB (as published)
+  - ORB on high-opening-volume days (Stocks in Play)
+  - ORB when the overnight range is wide
+  - Gao et al.'s combined first-half-hour and 12th-half-hour signal
+
+  Three periods: design to 2023, validation 2024–2025, and a holdout of the last 12 months
+  that is only opened for candidates that pass. Pass/fail rules are fixed in advance:
+  design t ≥ 2.5 (stricter for seven tests), random direction matching it in no more than
+  2/20 runs, validation t ≥ 1, and Builder 25K evaluations passing at least as often as
+  failing with 1 MNQ. The new filters are optional arguments in `research_backtest.py`,
+  off by default, so the published versions are unchanged.
+- `backtest.py --fetch-databento` now downloads a year at a time, so multi-year history fits
+  in a small VPS's memory.
 - **`research_backtest.py`: five published intraday strategies on the same data.** After the
   bot's own strategy showed no edge over a year (random direction matched it in 11/20 runs),
   this tests the best-documented alternatives as published, without tuning:

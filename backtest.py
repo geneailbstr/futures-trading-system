@@ -125,15 +125,28 @@ def fetch_databento(symbols, days, data_dir=DATA_DIR, max_cost=5.0, yes=False, c
                          f"download, or ask for fewer --days.")
 
     os.makedirs(data_dir, exist_ok=True)
+    # Download a year at a time: seven years of 1-minute bars in one frame is
+    # more than a small VPS's memory comfortably holds.
+    windows, a = [], start
+    while a < end:
+        b = min(a + pd.Timedelta(days=366), end)
+        windows.append((a.strftime("%Y-%m-%d"), b.strftime("%Y-%m-%d")))
+        a = b
     out = {}
     for sym, db_sym in zip(symbols, db_syms):
-        df1 = client.timeseries.get_range(symbols=[db_sym], **query).to_df()
-        if df1 is None or df1.empty:
+        parts = []
+        for w_start, w_end in windows:
+            df1 = client.timeseries.get_range(
+                symbols=[db_sym], **{**query, "start": w_start, "end": w_end}).to_df()
+            if df1 is None or df1.empty:
+                continue
+            df1 = _naive_utc(df1[["open", "high", "low", "close", "volume"]].astype(float))
+            parts.append(minute_to_5min(df1))
+        if not parts:
             print(f"   {sym}: no bars returned")
             continue
-        df1 = df1[["open", "high", "low", "close", "volume"]].astype(float)
-        df1 = _naive_utc(df1)
-        df5 = minute_to_5min(df1)
+        df5 = pd.concat(parts).sort_index()
+        df5 = df5[~df5.index.duplicated(keep="last")]
         df5.index.name = "timestamp"
         df5.to_csv(os.path.join(data_dir, f"{sym}_5min.csv"))
         out[sym] = df5
