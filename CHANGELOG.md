@@ -5,6 +5,16 @@ All notable changes to this project. Dates are when the change landed on `main`.
 ## [Unreleased]
 
 ### Added
+- **DTT Hybrid, our own strategy, as the lab's eighth candidate.** Built from the pieces with
+  evidence behind them, with every setting fixed before round 2 runs:
+  - MNQ only, on days with a wide overnight range
+  - noise-area breakout confirmed by the first 5-minute candle's direction
+  - one-bar entry delay after a run
+  - noise-area trailing exit plus a $150 hard stop
+  - one trade per day
+
+  Round 1 had already seen the holdout year, so for this candidate the holdout is
+  supporting evidence rather than proof. The design and validation years are unseen.
 - **`strategy_lab.py`: a pre-registered search for an edge on MNQ.** Seven candidates, each
   with a published rationale and parameters fixed before looking at new data:
   - noise-area momentum (as published)

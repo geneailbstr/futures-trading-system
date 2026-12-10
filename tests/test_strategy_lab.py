@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 import research_backtest as rb
+import simulator
 import strategy_lab as lab
 from tests.synth_bars import synth
 from tests.test_research_backtest import frame, rth_day
@@ -145,7 +146,7 @@ def test_stages_partition_the_trades():
 
 def test_criteria_are_fixed():
     assert lab.CRITERIA == {"is_t_min": 2.5, "is_random_max": 2, "val_t_min": 1.0, "seeds": 20}
-    assert len(lab.CANDIDATES) == 7
+    assert len(lab.CANDIDATES) == 8 and "dtt_hybrid" in lab.CANDIDATES
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -163,3 +164,88 @@ def test_cli_runs_and_warns_about_short_history(tmp_path, capsys):
 def test_cli_without_data(tmp_path):
     with pytest.raises(SystemExit, match="fetch-databento"):
         lab.main(["--data-dir", str(tmp_path)])
+
+
+# ── DTT Hybrid (our own) ─────────────────────────────────────────────────────
+
+def _with_overnight(day, rth, on_range):
+    """Prefix an RTH session with overnight bars (18:00 ET the evening before) of a given range."""
+    start = pd.Timestamp(day) - pd.Timedelta(days=1) + pd.Timedelta(hours=23)   # 18:00 ET (EST)
+    idx = pd.date_range(start, pd.Timestamp(day) + pd.Timedelta(hours=14, minutes=25),
+                        freq="5min", name="timestamp")
+    mid = float(rth["open"].iloc[0])
+    on = pd.DataFrame({"open": mid, "high": mid + on_range / 2, "low": mid - on_range / 2,
+                       "close": mid, "volume": 1.0}, index=idx)
+    return pd.concat([on, rth]).sort_index()
+
+
+def _hybrid_sessions(last_closes, last_opens=None, last_on=40.0, last_highs=None, last_lows=None):
+    """14 quiet days (overnight range 20) + a test day."""
+    days = pd.bdate_range("2026-11-02", periods=15)
+    parts = []
+    for d in days[:14]:
+        rth = rth_day(d.strftime("%Y-%m-%d"), [100.0, 100.1] * 39, opens=[100.0] * 78)
+        parts.append(_with_overnight(d, rth, 20.0))
+    rth = rth_day(days[14].strftime("%Y-%m-%d"), last_closes, opens=last_opens,
+                  highs=last_highs, lows=last_lows)
+    parts.append(_with_overnight(days[14], rth, last_on))
+    return rb.sessions(pd.concat(parts))
+
+
+def _breakout(up=True, first_up=True):
+    """First candle up/down; breakout above/below the band by 10:00; holds."""
+    lvl = 103.0 if up else 97.0
+    closes = [100.5 if first_up else 99.5] + [100.0] * 4 + [lvl] * 73
+    opens = [100.0] + [100.5 if first_up else 99.5] + [100.0] * 3 + [lvl] + [lvl] * 72
+    return closes, opens
+
+
+def test_hybrid_long_when_breakout_matches_opening_candle():
+    closes, opens = _breakout(up=True, first_up=True)
+    (t,) = lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens))
+    assert t["side"] == "Buy" and t["entry_time"] == "10:00" and t["reason"] == "close"
+
+
+def test_hybrid_skips_when_opening_candle_disagrees():
+    closes, opens = _breakout(up=True, first_up=False)
+    assert lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens)) == []
+
+
+def test_hybrid_skips_quiet_overnight_days():
+    closes, opens = _breakout(up=True, first_up=True)
+    assert lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens, last_on=10.0)) == []
+
+
+def test_hybrid_waits_a_bar_after_a_run():
+    closes, opens = _breakout(up=True, first_up=True)
+    opens[5] = 100.0                                   # 09:55 bar runs 100 -> 103 (our way)
+    (t,) = lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens))
+    assert t["entry_time"] == "10:05"
+
+
+def test_hybrid_hard_stop_caps_the_loss():
+    closes, opens = _breakout(up=True, first_up=True)
+    lows = [min(o, c) - 0.25 for o, c in zip(opens, closes)]
+    lows[8] = 103.0 - 80.0                             # 10:10 bar spikes 80 pts down
+    (t,) = lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens, last_lows=lows))
+    assert t["reason"] == "stop"
+    stop_pts = lab.HARD_STOP_USD / 2.0                 # MNQ $2/pt -> 75 pts
+    assert t["exit"] == pytest.approx(103.0 - stop_pts - 2 * simulator.TICK_SIZE["MNQ"])
+    assert -lab.HARD_STOP_USD - 5 < t["net_pnl"] < -lab.HARD_STOP_USD
+
+
+def test_hybrid_trails_out_at_a_half_hour_check():
+    closes, opens = _breakout(up=True, first_up=True)
+    closes[11:] = [100.05] * 67                        # back inside the band by the 10:30 check
+    opens[12:] = [100.05] * 66
+    (t,) = lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens))
+    assert t["reason"] == "trail" and t["exit_time"] == "10:30"
+
+
+def test_hybrid_takes_at_most_one_trade_a_day():
+    closes, opens = _breakout(up=True, first_up=True)
+    closes[11:23] = [100.05] * 12                      # trail out at 10:30 ...
+    opens[12:23] = [100.05] * 11
+    closes[23:] = [103.0] * 55                         # ... then break out again later
+    opens[23:] = [103.0] * 55
+    assert len(lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens))) == 1
