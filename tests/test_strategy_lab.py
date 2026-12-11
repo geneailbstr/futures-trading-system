@@ -249,3 +249,174 @@ def test_hybrid_takes_at_most_one_trade_a_day():
     closes[23:] = [103.0] * 55                         # ... then break out again later
     opens[23:] = [103.0] * 55
     assert len(lab.dtt_hybrid("MNQ", _hybrid_sessions(closes, opens))) == 1
+
+
+# ── Round 3: popular manual setups ───────────────────────────────────────────
+
+def _r3(*days):
+    lab._SERIES_CACHE.clear()
+    return rb.sessions(frame(*days))
+
+
+def test_ib_breakout_long_on_first_close_above_the_ib():
+    closes = [100.0] * 12 + [100.0] * 2 + [106.0] + [107.0] * 63      # 10:40 bar closes above
+    highs = [101.0] * 12 + [101.0] * 2 + [106.25] + [108.0] * 63
+    lows = [99.0] * 12 + [99.5] * 2 + [100.0] + [106.0] * 63
+    (t,) = lab.ib_breakout("MNQ", _r3(rth_day("2026-12-01", closes, highs=highs, lows=lows)))
+    assert t["side"] == "Buy" and t["entry_time"] == "10:45"
+    assert t["r"] is not None and t["reason"] in ("close", "target", "stop")
+
+
+def test_ib_breakout_target_is_1_5x_the_range():
+    closes = [100.0] * 12 + [102.0] + [105.0] * 65
+    highs = [101.0] * 12 + [102.25] + [104.0, 104.5] + [105.0] * 63
+    lows = [99.0] * 12 + [100.0] + [101.5] * 65
+    day = rth_day("2026-12-01", closes, highs=highs, lows=lows)
+    (t,) = lab.ib_breakout("MNQ", _r3(day))
+    assert t["reason"] == "target" and t["exit"] == pytest.approx(101.0 + 1.5 * 2.0)
+
+
+def test_ib_breakout_no_trade_inside_the_range():
+    assert lab.ib_breakout("MNQ", _r3(rth_day("2026-12-01", [100.0] * 78))) == []
+
+
+def _with_preopen(day, rth, hi, lo):
+    idx = pd.date_range(pd.Timestamp(day) + pd.Timedelta(hours=14), periods=6, freq="5min",
+                        name="timestamp")                              # 09:00-09:25 ET (EST)
+    pre = pd.DataFrame({"open": 100.0, "high": hi, "low": lo, "close": 100.0, "volume": 1.0},
+                       index=idx)
+    return pd.concat([pre, rth]).sort_index()
+
+
+def test_silver_bullet_long_after_low_sweep_and_bullish_gap():
+    # range 98-102. 10:05 sweeps to 97; 10:10-10:20 leave a bullish FVG (99.5 -> 100.5);
+    # 10:25 retraces into the gap; later rallies to the range high 102.
+    o = [100.0] * 78; h = [101.0] * 78; l = [99.0] * 78; c = [100.0] * 78
+    i = lambda hhmm: (pd.Timestamp(f"2000-01-01 {hhmm}") - pd.Timestamp("2000-01-01 09:30")).seconds // 300
+    for k in range(i("10:00"), 78):
+        o[k], h[k], l[k], c[k] = 100.0, 100.5, 99.5, 100.0
+    o[i("10:05")], h[i("10:05")], l[i("10:05")], c[i("10:05")] = 99.0, 99.5, 97.0, 98.0
+    o[i("10:10")], h[i("10:10")], l[i("10:10")], c[i("10:10")] = 98.0, 99.5, 97.75, 99.25
+    o[i("10:15")], h[i("10:15")], l[i("10:15")], c[i("10:15")] = 99.25, 101.0, 99.25, 100.9
+    o[i("10:20")], h[i("10:20")], l[i("10:20")], c[i("10:20")] = 100.9, 101.5, 100.5, 101.2
+    o[i("10:25")], h[i("10:25")], l[i("10:25")], c[i("10:25")] = 101.2, 101.3, 100.0, 100.8
+    o[i("10:30")], h[i("10:30")], l[i("10:30")], c[i("10:30")] = 100.8, 102.5, 100.6, 102.2
+    day = rth_day("2026-12-01", c, opens=o, highs=h, lows=l)
+    (t,) = lab.silver_bullet("MNQ", _r3(_with_preopen("2026-12-01", day, 102.0, 98.0)))
+    assert t["side"] == "Buy" and t["entry_time"] == "10:25"
+    assert t["entry"] == 100.5                                         # limit at the gap: no slippage
+    assert t["reason"] == "target" and t["exit"] == 102.0
+
+
+def test_silver_bullet_needs_the_preopen_range():
+    assert lab.silver_bullet("MNQ", _r3(rth_day("2026-12-01", [100.0] * 78))) == []
+
+
+def _trend_days(n, step=2.0, start="2026-11-02"):
+    out, px = [], 1000.0
+    for d in pd.bdate_range(start, periods=n):
+        closes = [px + step * (k + 1) for k in range(78)]
+        opens = [px + step * k for k in range(78)]
+        out.append(rth_day(d.strftime("%Y-%m-%d"), closes, opens=opens,
+                           highs=[c + 0.5 for c in closes], lows=[o - 0.5 for o in opens]))
+        px = closes[-1]
+    return out
+
+
+def test_rsi2_buys_a_sharp_dip_in_an_uptrend_and_exits_on_the_bounce():
+    days = _trend_days(3)
+    last = rth_day("2026-11-05", [1468.0] * 78)
+    base = 1470.0
+    closes = [base + 2 * k for k in range(40)] + [base + 78 - 15, base + 78 - 30, base + 78 - 45] \
+        + [base + 78 - 10] * 35
+    opens = [base + 2 * k - 2 for k in range(40)] + [base + 78, base + 63, base + 48] + \
+        [base + 33] + [base + 68] * 34
+    day = rth_day("2026-11-05", closes, opens=opens)
+    trades = lab.rsi2("MNQ", _r3(*days, day))
+    longs = [t for t in trades if t["side"] == "Buy"]
+    assert longs and longs[0]["reason"] in ("rule", "close")
+    assert not any(t["side"] == "Sell" for t in trades)               # never shorts above the 200 SMA
+
+
+def _walk_days(n, drift, seed, start="2026-11-02", px=1000.0):
+    """Seeded random walk with drift: realistic enough for ADX to rise gradually."""
+    import numpy as np
+    rng, out = np.random.default_rng(seed), []
+    for d in pd.bdate_range(start, periods=n):
+        o, c, h, l = [], [], [], []
+        for _ in range(78):
+            o.append(px); px += drift + rng.normal(0, 3); c.append(px)
+            h.append(max(o[-1], c[-1]) + abs(rng.normal(0, 1)))
+            l.append(min(o[-1], c[-1]) - abs(rng.normal(0, 1)))
+        out.append(rth_day(d.strftime("%Y-%m-%d"), [round(x, 2) for x in c],
+                           opens=[round(x, 2) for x in o], highs=[round(x, 2) for x in h],
+                           lows=[round(x, 2) for x in l]))
+    return out
+
+
+def _mirror(df, pivot=2000.0):
+    """Price-mirror a frame: an uptrend becomes the same downtrend."""
+    return pd.DataFrame({"open": pivot - df["open"], "high": pivot - df["low"],
+                         "low": pivot - df["high"], "close": pivot - df["close"],
+                         "volume": df["volume"]}, index=df.index)
+
+
+@pytest.mark.parametrize("mirror, side", [(False, "Buy"), (True, "Sell")])
+def test_holy_grail_entry_follows_the_rule(mirror, side):
+    days = _walk_days(3, 1.5, seed=2)
+    ss = _r3(*[_mirror(d) for d in days] if mirror else days)
+    trades = lab.holy_grail("MNQ", ss)
+    assert trades and trades[0]["side"] == side
+    t = trades[0]
+    f = lab._series(ss)[t["day"]]
+    times = list(f.index)
+    k = times.index(t["entry_time"])
+    fill = t["entry"] - (0.25 if side == "Buy" else -0.25)            # remove entry slippage
+    ok = False
+    for j in (k - 1, k - 2):
+        bar = f.iloc[j]
+        touched = bar["low"] <= bar["ema20"] if side == "Buy" else bar["high"] >= bar["ema20"]
+        trig = bar["high"] + 0.25 if side == "Buy" else bar["low"] - 0.25
+        expect = max(f.iloc[k]["open"], trig) if side == "Buy" else min(f.iloc[k]["open"], trig)
+        ok |= bool(touched and bar["adx"] > 30 and abs(fill - expect) < 1e-6)
+    assert ok, "entry must be a stop beyond a setup bar that touched the 20 EMA with ADX > 30"
+
+
+def test_brooks_h2_enters_on_the_second_attempt_with_a_1r_target():
+    d1 = _trend_days(1)[0]                                           # rising 20 EMA underneath
+    px = 1000.0 + 2 * 78
+    up = [(px + 2 * k, px + 2 * k + 2) for k in range(10)]           # (open, close) up bars
+    top = up[-1][1]
+    bars = [(o, c, c + 0.5, o - 0.5) for o, c in up]                 # (o, c, h, l)
+    bars += [
+        (top - 1, top - 4, top - 1.0, top - 5.0),    # p1: lower high -> pullback started
+        (top - 4, top - 1, top - 0.5, top - 4.5),    # p2: high > p1 high -> attempt 1 (H1)
+        (top - 1.5, top - 6, top - 1.5, top - 7.0),  # p3: lower high (signal bar for H2)
+        (top - 6, top - 1.2, top - 1.0, top - 6.5),  # p4: high > p3 high -> H2 entry at top-1.25
+        (top - 1.2, top + 6, top + 6.0, top - 1.5),  # p5: rallies through the 1R target
+    ]
+    bars += [(top + 6, top + 6, top + 6.25, top + 5.75)] * (78 - len(bars))
+    d2 = rth_day("2026-11-03", [b[1] for b in bars], opens=[b[0] for b in bars],
+                 highs=[b[2] for b in bars], lows=[b[3] for b in bars])
+    trades = [t for t in lab.brooks_h2("MNQ", _r3(d1, d2)) if str(t["day"]) == "2026-11-03"]
+    assert trades, "expected a High 2 entry"
+    t = trades[0]
+    assert t["side"] == "Buy" and t["entry_time"] == "10:35"         # p4 is the 14th bar
+    assert t["entry"] == pytest.approx(top - 1.25 + 0.25)            # stop above p3 high (+ slippage)
+    risk = (top - 1.25) - (top - 7.25)                                # to 1 tick below p3's low
+    assert t["reason"] == "target" and t["exit"] == pytest.approx(top - 1.25 + risk)
+
+
+def test_round3_is_registered_separately():
+    assert set(lab.ROUND3) == {"holy_grail", "silver_bullet", "brooks_h2", "ib_breakout", "rsi2"}
+    assert lab.ROUNDS[2] is lab.CANDIDATES and len(lab.CANDIDATES) == 8
+
+
+def test_cli_round3_runs(tmp_path, capsys):
+    for s, df in synth(days=40).items():
+        df.to_csv(tmp_path / f"{s}_5min.csv")
+    lab.main(["--data-dir", str(tmp_path), "--round", "3", "--seeds", "2"])
+    out = capsys.readouterr().out
+    assert "Round 3: 5 pre-registered" in out
+    for key in lab.ROUND3:
+        assert f"[{key}]" in out

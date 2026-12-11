@@ -5,6 +5,18 @@ All notable changes to this project. Dates are when the change landed on `main`.
 ## [Unreleased]
 
 ### Added
+- **Lab round 3: five popular manual candle setups** (`strategy_lab.py --round 3`). These
+  are the setups traders most often credit with steady wins, coded from their creators' or
+  the most-cited mechanical rules, with settings fixed before the run:
+  1. Raschke's Holy Grail
+  2. the ICT Silver Bullet
+  3. Al Brooks' High 2 / Low 2 (1:1 scalp)
+  4. the Initial Balance breakout
+  5. Connors' RSI(2) on 5-minute bars
+
+  Same stages and criteria as round 2. None was tested on the holdout before, so for them
+  it is genuinely sealed. Added limit-order fills without slippage and the 09:00–09:30
+  pre-open range to `research_backtest.py` (optional; defaults unchanged).
 - **DTT Hybrid, our own strategy, as the lab's eighth candidate.** Built from the pieces with
   evidence behind them, with every setting fixed before round 2 runs:
   - MNQ only, on days with a wide overnight range

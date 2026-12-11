@@ -90,7 +90,7 @@ directly.
 | `strategy.py` | Signal generation — EMA(9/21) crossover confirmed by RSI, session VWAP position, and a rolling-median volume filter, across 5-min and 15-min timeframes; trend-regime gate; reward:risk checked against the real target and any prior-day level in the way |
 | `backtest.py` | Replays the live rules on real 5-min history (tastytrade for recent weeks, Databento for a year or more): time gates, guardrails, the safety gate's stop-risk budget, the shared pessimistic exit rules. Reports drawdown, Builder 25K pass rate across start dates, and a random-direction benchmark; `--compare` runs preset variants |
 | `research_backtest.py` | Five published intraday strategies (noise-area momentum, rest-of-day and first-half-hour momentum, 5-min ORB, VWAP trend) coded as published and tested on the same data with costs, an 8/4-month split and a random-direction benchmark. See [docs/RESEARCH_STRATEGIES.md](docs/RESEARCH_STRATEGIES.md) |
-| `strategy_lab.py` | Pre-registered search for an edge on MNQ: seven candidates with published rationale plus our own DTT Hybrid, and parameters fixed in advance, design (to 2023) / validation (2024–25) / sealed holdout (last 12 months, opened only for survivors), random-direction benchmark and a Builder 25K fit test |
+| `strategy_lab.py` | Pre-registered search for an edge on MNQ: seven candidates with published rationale plus our own DTT Hybrid, and a round 3 of five popular manual candle setups (`--round 3`), and parameters fixed in advance, design (to 2023) / validation (2024–25) / sealed holdout (last 12 months, opened only for survivors), random-direction benchmark and a Builder 25K fit test |
 | `risk.py` | Position sizing (adaptive to win/loss streaks), daily circuit breakers, and the MFFU consistency look-back check |
 | `simulator.py` | Paper-trading engine used while `SIMULATION_MODE = True`. Signals open a position that later closed bars exit on stop, target or the 15:45 ET close (ambiguous bars count as stops). Models slippage, commissions and the MFFU rule set (eval, funded, payout) |
 | `pmt.py` | Builds and sends the PickMyTrade webhook payload; the actual order-routing path when `SIMULATION_MODE = False` |
@@ -240,7 +240,7 @@ pip install -r requirements.txt
 pytest tests/ -v
 ```
 
-315 tests, none of which make an outside network call. CI runs them on every push and pull request
+326 tests, none of which make an outside network call. CI runs them on every push and pull request
 (Python 3.12 and 3.13), along with a dry run of `pmt_bracket_test.py` and `scrub_check.sh`
 across the full commit history.
 
@@ -253,7 +253,7 @@ across the full commit history.
 | `tests/test_pmt_bracket_test.py` | 16 | Demo-test verdict logic, account guard, a full scripted session |
 | `tests/test_tv_feed.py` | 37 | Webhook validation, bar store, resampling, a real HTTP receiver on a local port — replaying the recorded MNQ bars |
 | `tests/test_tv_marketdata.py` | 8 | `LIVE_FEED` routing, live-mode refusal of proxy data, stale TradingView bars blocking entries |
-| `tests/test_strategy_lab.py` | 21 | Lab candidate rules (fast-alpha delay, volatility gate, in-play and wide-day ORB filters, Gao combined, DTT Hybrid's filter/confirmation/timing/hard stop/one-a-day), overnight range, stage partition, holdout sealed unless design + validation pass |
+| `tests/test_strategy_lab.py` | 32 | Lab candidate rules (fast-alpha delay, volatility gate, in-play and wide-day ORB filters, Gao combined, DTT Hybrid's filter/confirmation/timing/hard stop/one-a-day; round 3: Holy Grail, Silver Bullet, Brooks H2, IB breakout, RSI(2)), overnight range, stage partition, holdout sealed unless design + validation pass |
 | `tests/test_research_backtest.py` | 18 | Each published strategy's entries, stops, targets and exits on hand-built sessions; session building, split stats, random benchmark, CLI |
 | `tests/test_backtest.py` | 32 | Backtester replays live rules (time gates, cooldown, one position, daily limits, stop-risk budget, 15:45 close), P&L arithmetic, Builder eval walk, stubbed tastytrade and Databento fetches (cost cap) |
 | `tests/test_simulator_exits.py` | 24 | Sim exits: stop, target, same-bar ambiguity, gaps, EOD/kill-switch close, restart, replay of the recorded session |

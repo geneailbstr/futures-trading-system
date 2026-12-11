@@ -139,3 +139,28 @@ be a real answer, not a failure of the method.
 python backtest.py --fetch-databento --days 2600   # ~7 years; quotes the price first
 python strategy_lab.py
 ```
+
+## Round 3: popular manual candle setups (`strategy_lab.py --round 3`)
+
+Round 2's winner (noise-area momentum, MNQ) wins only about 41% of its trades.
+Round 3 asks whether the setups traders say win "trade after trade" hold up
+under the same test. These are the five most-cited setups with rules clear
+enough to code, every setting fixed before the run:
+
+| Key | Setup | Rules as coded |
+|---|---|---|
+| `holy_grail` | Linda Raschke, *Street Smarts* (1995) | Armed: ADX(14) > 30 and rising 2 bars, side from ±DI. First bar touching the 20 EMA (ADX still > 30) → stop order 1 tick beyond it (2 bars), protective stop beyond its other end, target the 20-bar high (low). |
+| `silver_bullet` | ICT | Range = 09:00–10:00 high/low. 10:00–11:00: the first sweep sets a reversal bias. First fair value gap ≥ 0.5 pt in that direction → limit at its near edge, filled before 11:00. Stop 1 tick beyond the sweep (skip if > 60 pts); target the other side of the range. |
+| `brooks_h2` | Al Brooks | A new extreme closing beyond a sloping 20 EMA arms the count. The second pullback attempt (bar trading beyond the prior bar) → stop entry 1 tick beyond the signal bar, stop 1 tick beyond its other end, **1:1 target** (the high-win-rate scalp). |
+| `ib_breakout` | Market Profile | IB = 09:30–10:30. First close outside it between 10:30 and 15:00 → enter at the next open; stop at the opposite IB level; target 1.5× the IB range beyond the break. |
+| `rsi2` | Connors & Alvarez (2008) | Close > 200-bar SMA and RSI(2) < 5 → long (mirror for shorts); exit when the close crosses the 5-bar SMA or back over the 200. No stop, as Connors used none. |
+
+All five run on 5-minute bars. The ICT and Brooks methods are usually traded on
+1-minute charts, so this is an adaptation. Stop entries pay 1 tick of slippage,
+limit entries none. On the entry bar only the stop can trigger (pessimistic). An
+independent mechanical test of the Silver Bullet on NQ/ES lost money in all 10
+of its variants after costs.
+
+```bash
+python strategy_lab.py --round 3
+```

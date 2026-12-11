@@ -64,6 +64,7 @@ class Session:
     prev_close: float | None       # previous session's 16:00 close
     vwap: pd.Series                # session VWAP at each bar's close
     overnight_range: float | None = None   # Globex high-low from 18:00 ET to the 09:30 open
+    pre_open: tuple | None = None          # (high, low) of the 09:00-09:25 bars, if any
 
     @property
     def open(self):
@@ -89,6 +90,9 @@ def sessions(df5):
     on_day = (et + pd.to_timedelta((et.hour >= 18).astype(int), unit="D")).date
     on_df = df5[on].assign(day=on_day[on])
     on_rng = (on_df.groupby("day")["high"].max() - on_df.groupby("day")["low"].min()).to_dict()
+    pre = (hhmm >= "09:00") & (hhmm < "09:30")
+    pre_df = df5[pre].assign(day=et[pre].date)
+    pre_hl = {d: (float(g["high"].max()), float(g["low"].min())) for d, g in pre_df.groupby("day")}
     df = df5[rth].copy()
     df["hhmm"] = hhmm[rth]
     df["day"] = et[rth].date
@@ -100,7 +104,7 @@ def sessions(df5):
         if complete:
             typical = (g["high"] + g["low"] + g["close"]) / 3
             vwap = (typical * g["volume"]).cumsum() / g["volume"].cumsum().where(lambda v: v > 0)
-            out.append(Session(day, g, prev_close, vwap, on_rng.get(day)))
+            out.append(Session(day, g, prev_close, vwap, on_rng.get(day), pre_hl.get(day)))
         prev_close = float(g["close"].iloc[-1])
     return out
 
@@ -114,9 +118,11 @@ def _pick(side, rng):
     return rng.choice((1, -1)) if rng is not None else side
 
 
-def _trade(sym, day, side, entry_t, entry_raw, exit_t, exit_raw, reason, risk_pts=None):
+def _trade(sym, day, side, entry_t, entry_raw, exit_t, exit_raw, reason, risk_pts=None,
+           limit_entry=False):
+    """limit_entry: a resting limit order fills at its price (no entry slippage)."""
     direction = "Buy" if side > 0 else "Sell"
-    entry = simulator.entry_fill(sym, direction, entry_raw)
+    entry = round(entry_raw, 2) if limit_entry else simulator.entry_fill(sym, direction, entry_raw)
     exit_ = simulator.exit_fill(sym, direction, reason, exit_raw)
     pv = config.CONTRACT_SPECS.get(sym, 2.0)
     net = (exit_ - entry) * side * pv - simulator.round_trip_commission(sym, 1)

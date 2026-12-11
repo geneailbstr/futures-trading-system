@@ -110,8 +110,8 @@ response, not assumed.
 - Published strategies in `research_backtest.py` stay coded as published; don't
   tune their parameters on the backtest data. Add tuned variants separately and
   label them as such.
-- `strategy_lab.py` is pre-registered: don't edit `CANDIDATES`, `CRITERIA`,
-  `IS_END` or `VAL_END` after seeing results. New ideas go in a new, labelled
+- `strategy_lab.py` is pre-registered: don't edit `CANDIDATES`, `ROUND3`,
+  `CRITERIA`, `IS_END` or `VAL_END` after seeing results. New ideas go in a new, labelled
   round, and the holdout is only opened for candidates that pass design and
   validation.
 - Databento downloads cost the user's credits: always quote first
