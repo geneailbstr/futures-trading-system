@@ -200,6 +200,315 @@ CANDIDATES = {
 }
 
 
+# ═════════════════════════════════════════
+# ROUND 3 — five popular manual candle setups (pre-registered 2026-12-10)
+# ═════════════════════════════════════════
+# The setups traders most often credit with consistent wins, coded from their
+# creators' or the most-cited mechanical rules, every setting fixed here before
+# running. Same stages and criteria as round 2; MNQ decides, MES is context.
+# None of these was tested on any period before, so the holdout is fresh.
+# Run with:  python strategy_lab.py --round 3
+
+TICK = 0.25
+LAST_ENTRY = "15:30"
+
+
+def _series(sess_list):
+    """Indicators on the continuous regular-hours 5-min series (cached)."""
+    key = id(sess_list)
+    if key in _SERIES_CACHE:
+        return _SERIES_CACHE[key]
+    import ta
+    frames = []
+    for s in sess_list:
+        f = s.bars[["open", "high", "low", "close"]].copy()
+        f["day"], f["hhmm"] = s.day, f.index
+        frames.append(f.reset_index(drop=True))
+    df = pd.concat(frames, ignore_index=True)
+    df["ema20"] = df["close"].ewm(span=20, adjust=False).mean()
+    adx = ta.trend.ADXIndicator(df["high"], df["low"], df["close"], window=14)
+    df["adx"], df["pdi"], df["mdi"] = adx.adx(), adx.adx_pos(), adx.adx_neg()
+    df["rsi2"] = ta.momentum.RSIIndicator(df["close"], window=2).rsi()
+    df["sma5"] = df["close"].rolling(5).mean()
+    df["sma200"] = df["close"].rolling(200).mean()
+    out = {d: g.set_index("hhmm") for d, g in df.groupby("day", sort=False)}
+    _SERIES_CACHE[key] = out
+    return out
+
+
+_SERIES_CACHE = {}
+
+
+def _manage(sym, s, k, side, entry, stop, target, entry_t, risk, limit_entry=False,
+            exit_rule=None):
+    """Hold from bar index k (the entry bar). Entry bar: stop only (pessimistic).
+    Later bars: stop/target via resolve_bar, or exit_rule(i) -> exit at next open."""
+    bars = s.bars
+    times = list(bars.index)
+    direction = "Buy" if side > 0 else "Sell"
+    for i in range(k, len(times)):
+        o, h, l = (float(bars.iloc[i][c]) for c in ("open", "high", "low"))
+        if i == k:
+            if stop is not None and ((l <= stop) if side > 0 else (h >= stop)):
+                return rb._trade(sym, s.day, side, entry_t, entry, times[i], stop, "stop",
+                                 risk, limit_entry)
+            continue
+        if stop is not None:
+            hit = simulator.resolve_bar(direction, stop, target, o, h, l)
+            if hit:
+                return rb._trade(sym, s.day, side, entry_t, entry, times[i], hit[1], hit[0],
+                                 risk, limit_entry)
+        if exit_rule is not None and exit_rule(i) and i + 1 < len(times):
+            return rb._trade(sym, s.day, side, entry_t, entry, times[i + 1],
+                             float(bars.iloc[i + 1]["open"]), "rule", risk, limit_entry)
+    return rb._trade(sym, s.day, side, entry_t, entry, "16:00", float(bars["close"].iloc[-1]),
+                     "close", risk, limit_entry)
+
+
+def _stop_fill(o, h, l, side, trigger):
+    if side > 0 and h >= trigger:
+        return max(o, trigger)
+    if side < 0 and l <= trigger:
+        return min(o, trigger)
+    return None
+
+
+def holy_grail(sym, sess_list, rng=None):
+    """Raschke & Connors (Street Smarts, 1995). Armed when ADX(14) > 30 and has
+    risen two bars in a row; direction from +DI vs -DI. First bar afterwards that
+    touches the 20 EMA (low <= EMA for longs) with ADX still > 30 is the setup
+    bar: stop order 1 tick beyond its high (valid 2 bars), protective stop 1 tick
+    beyond its low, target the highest high (lowest low) of the 20 bars before
+    it. One setup per arming; re-arms after ADX falls to 30 or below."""
+    ind = _series(sess_list)
+    trades = []
+    armed = 0                                    # +1 long, -1 short, 0 idle
+    used = False
+    for s in sess_list:
+        f = ind[s.day]
+        t = list(f.index)
+        busy_until = -1
+        i = 2
+        while i < len(t):
+            adx = f["adx"].iloc
+            if adx[i] <= 30:
+                armed, used = 0, False
+            elif not armed and not used and adx[i] > adx[i - 1] > adx[i - 2]:
+                armed = 1 if f["pdi"].iloc[i] > f["mdi"].iloc[i] else -1
+            elif armed and not used and i > busy_until and "09:45" <= t[i] < LAST_ENTRY:
+                lo, hi, ema = f["low"].iloc[i], f["high"].iloc[i], f["ema20"].iloc[i]
+                if (armed > 0 and lo <= ema) or (armed < 0 and hi >= ema):
+                    used = True
+                    look = f.iloc[max(0, i - 20):i]
+                    trig = hi + TICK if armed > 0 else lo - TICK
+                    stop = lo - TICK if armed > 0 else hi + TICK
+                    target = look["high"].max() if armed > 0 else look["low"].min()
+                    if (target - trig) * armed > TICK:
+                        for k in range(i + 1, min(i + 3, len(t))):
+                            fill = _stop_fill(float(f["open"].iloc[k]), float(f["high"].iloc[k]),
+                                              float(f["low"].iloc[k]), armed, trig)
+                            if fill is not None:
+                                side = rb._pick(armed, rng)
+                                st, tg = (stop, target) if side == armed else \
+                                    (fill + (fill - stop), fill - (target - fill))
+                                tr = _manage(sym, s, k, side, fill, st, tg, t[k],
+                                             abs(fill - st))
+                                trades.append(tr)
+                                busy_until = t.index(tr["exit_time"]) if tr["exit_time"] in t else len(t)
+                                break
+            i += 1
+    return trades
+
+
+def silver_bullet(sym, sess_list, rng=None):
+    """ICT Silver Bullet, mechanical version used in public NQ backtests. Range =
+    09:00-10:00 ET high/low (pre-open + first half hour). 10:00-11:00: the first
+    sweep of either side sets a reversal bias. Then the first fair value gap
+    (>= 0.5 pt) in that direction formed inside the window: limit at its near
+    edge, filled before 11:00; stop 1 tick beyond the sweep extreme (skip if risk
+    > 60 pts); target the opposite side of the range. 5-min bars (repos use 1-min)."""
+    trades = []
+    for s in sess_list:
+        b = s.bars
+        t = list(b.index)
+        first = b.loc["09:30":"09:55"]
+        if s.pre_open is None or len(first) < 6:
+            continue
+        hi = max(s.pre_open[0], float(first["high"].max()))
+        lo = min(s.pre_open[1], float(first["low"].min()))
+        win = [i for i, x in enumerate(t) if "10:00" <= x < "11:00"]
+        bias, sweep_ext, gap = 0, None, None
+        for i in win:
+            h, l = float(b["high"].iloc[i]), float(b["low"].iloc[i])
+            if bias == 0:
+                if l < lo:
+                    bias, sweep_ext = 1, l
+                elif h > hi:
+                    bias, sweep_ext = -1, h
+                continue
+            sweep_ext = min(sweep_ext, l) if bias > 0 and gap is None else sweep_ext
+            sweep_ext = max(sweep_ext, h) if bias < 0 and gap is None else sweep_ext
+            if gap is None and i >= 2 and t[i - 2] >= "10:00":
+                c1h, c1l = float(b["high"].iloc[i - 2]), float(b["low"].iloc[i - 2])
+                mid_up = b["close"].iloc[i - 1] > b["open"].iloc[i - 1]
+                if bias > 0 and mid_up and l - c1h >= 0.5:
+                    gap = l                                   # near edge (top) of a bullish FVG
+                elif bias < 0 and not mid_up and c1l - h >= 0.5:
+                    gap = h
+                continue
+            if gap is not None:
+                o = float(b["open"].iloc[i])
+                filled = (bias > 0 and l <= gap - TICK) or (bias < 0 and h >= gap + TICK)
+                if filled:
+                    entry = min(o, gap) if bias > 0 else max(o, gap)
+                    stop = sweep_ext - TICK if bias > 0 else sweep_ext + TICK
+                    target = hi if bias > 0 else lo
+                    risk = abs(entry - stop)
+                    if risk <= 60 and (target - entry) * bias > 0:
+                        side = rb._pick(bias, rng)
+                        st, tg = (stop, target) if side == bias else \
+                            (entry + (entry - stop), entry - (target - entry))
+                        trades.append(_manage(sym, s, i, side, entry, st, tg, t[i], risk,
+                                              limit_entry=True))
+                    break
+    return trades
+
+
+def brooks_h2(sym, sess_list, rng=None):
+    """Al Brooks' second entry (High 2 / Low 2). A bar making a new trend extreme
+    and closing beyond a rising (falling) 20 EMA arms the count; pullback attempts
+    are counted each time a bar trades above the prior bar's high (below its low
+    for L counts). On the second attempt, entry is the stop 1 tick beyond the
+    signal (prior) bar, protective stop 1 tick beyond its other end, target 1x
+    risk (the scalp version). Entries 09:45-15:30, one position at a time."""
+    ind = _series(sess_list)
+    trades = []
+    for s in sess_list:
+        f = ind[s.day]
+        t = list(f.index)
+        state = None            # dict(side, ext, pulled, count)
+        busy_until = -1
+        for i in range(1, len(t)):
+            o, h, l, c = (float(f[x].iloc[i]) for x in ("open", "high", "low", "close"))
+            ph, pl = float(f["high"].iloc[i - 1]), float(f["low"].iloc[i - 1])
+            ema, pema = f["ema20"].iloc[i], f["ema20"].iloc[i - 1]
+            if state and i > busy_until and "09:45" <= t[i] < LAST_ENTRY:
+                sd = state["side"]
+                attempt = (h > ph) if sd > 0 else (l < pl)
+                if state["pulled"] and attempt:
+                    state["count"] += 1
+                    if state["count"] == 2:
+                        trig = ph + TICK if sd > 0 else pl - TICK
+                        fill = max(o, trig) if sd > 0 else min(o, trig)
+                        stop = pl - TICK if sd > 0 else ph + TICK
+                        risk = abs(fill - stop)
+                        if risk > 0:
+                            side = rb._pick(sd, rng)
+                            st = stop if side == sd else fill + (fill - stop)
+                            tg = fill + side * risk
+                            tr = _manage(sym, s, i, side, fill, st, tg, t[i], risk)
+                            trades.append(tr)
+                            busy_until = t.index(tr["exit_time"]) if tr["exit_time"] in t else len(t)
+                        state = None
+                        continue
+                if (h <= ph) if sd > 0 else (l >= pl):
+                    state["pulled"] = True
+            # A new trend extreme that closes beyond a sloping 20 EMA (re)arms the count.
+            bull_bar, bear_bar = c > ema > pema, c < ema < pema
+            if bull_bar and (state is None or state["side"] < 0 or h > state["ext"]):
+                state = {"side": 1, "ext": h, "pulled": False, "count": 0}
+            elif bear_bar and (state is None or state["side"] > 0 or l < state["ext"]):
+                state = {"side": -1, "ext": l, "pulled": False, "count": 0}
+    return trades
+
+
+def ib_breakout(sym, sess_list, rng=None):
+    """Initial Balance breakout (Market Profile). IB = 09:30-10:30 high/low.
+    First 5-min close outside the IB between 10:30 and 15:00 -> enter at the next
+    bar's open in that direction; stop at the opposite IB level; target 1.5x the
+    IB range beyond the broken level; flat at 16:00. One trade a day."""
+    trades = []
+    for s in sess_list:
+        b = s.bars
+        t = list(b.index)
+        ib = b.loc["09:30":"10:25"]
+        if len(ib) < 12:
+            continue
+        hi, lo = float(ib["high"].max()), float(ib["low"].min())
+        rng_ = hi - lo
+        for i, x in enumerate(t):
+            if not ("10:30" <= x < "15:00") or i + 1 >= len(t):
+                continue
+            c = float(b["close"].iloc[i])
+            sig = 1 if c > hi else (-1 if c < lo else 0)
+            if sig:
+                entry = float(b["open"].iloc[i + 1])
+                side = rb._pick(sig, rng)
+                if side == sig:
+                    stop = lo if sig > 0 else hi
+                    target = hi + 1.5 * rng_ if sig > 0 else lo - 1.5 * rng_
+                else:                                         # random side: mirrored bracket
+                    d_stop, d_tgt = abs(entry - (lo if sig > 0 else hi)), \
+                        abs((hi + 1.5 * rng_ if sig > 0 else lo - 1.5 * rng_) - entry)
+                    stop, target = entry - side * d_stop, entry + side * d_tgt
+                if (entry - stop) * side > 0:
+                    trades.append(_manage(sym, s, i + 1, side, entry, stop, target, t[i + 1],
+                                          abs(entry - stop)))
+                break
+    return trades
+
+
+def rsi2(sym, sess_list, rng=None):
+    """Connors & Alvarez RSI(2), intraday on 5-min bars. Long when close > 200-bar
+    SMA and RSI(2) < 5; short when close < 200-bar SMA and RSI(2) > 95; enter at
+    the next bar's open. Exit (next open) when the close crosses the 5-bar SMA
+    the profitable way, or crosses back over the 200-bar SMA. No stop (Connors
+    used none). No entries after 15:30; flat at 16:00."""
+    ind = _series(sess_list)
+    trades = []
+    for s in sess_list:
+        f = ind[s.day]
+        t = list(f.index)
+        i = 0
+        while i < len(t) - 1:
+            c, r = f["close"].iloc[i], f["rsi2"].iloc[i]
+            s200 = f["sma200"].iloc[i]
+            sig = 0
+            if t[i] < LAST_ENTRY and s200 == s200 and r == r:
+                sig = 1 if (c > s200 and r < 5) else (-1 if (c < s200 and r > 95) else 0)
+            if not sig:
+                i += 1
+                continue
+            side = rb._pick(sig, rng)
+            closes, s5, s2 = f["close"], f["sma5"], f["sma200"]
+
+            def exit_rule(j, side=side):
+                cj = closes.iloc[j]
+                return (cj > s5.iloc[j] or cj < s2.iloc[j]) if side > 0 else \
+                    (cj < s5.iloc[j] or cj > s2.iloc[j])
+            tr = _manage(sym, s, i + 1, side, float(f["open"].iloc[i + 1]), None, None,
+                         t[i + 1], None, exit_rule=exit_rule)
+            trades.append(tr)
+            i = t.index(tr["exit_time"]) if tr["exit_time"] in t else len(t)
+    return trades
+
+
+ROUND3 = {
+    "holy_grail": ("Raschke 'Holy Grail': ADX>30 rising, first pullback to 20 EMA",
+                   "Raschke & Connors, Street Smarts (1995)", holy_grail),
+    "silver_bullet": ("ICT Silver Bullet: 10-11am sweep of the 9am range, FVG entry",
+                      "ICT; mechanical rules from public NQ backtests", silver_bullet),
+    "brooks_h2": ("Al Brooks High 2 / Low 2 second entry, 1:1 scalp",
+                  "Brooks, Reading Price Charts Bar by Bar (2009) and Trading Price Action",
+                  brooks_h2),
+    "ib_breakout": ("Initial Balance breakout: first close outside 9:30-10:30 range",
+                    "Market Profile (Steidlmayer, Dalton); common mechanical rules", ib_breakout),
+    "rsi2": ("Connors RSI(2) mean reversion on 5-min bars, no stop",
+             "Connors & Alvarez, Short Term Trading Strategies That Work (2008)", rsi2),
+}
+ROUNDS = {2: CANDIDATES, 3: ROUND3}
+
+
 def stage(trades, lo, hi):
     return [t for t in trades if (lo is None or t["day"] > lo) and (hi is None or t["day"] <= hi)]
 
@@ -211,9 +520,9 @@ def daily(trades):
                      index=[t["day"] for t in trades]).groupby(level=0).sum()
 
 
-def evaluate(key, sym_sessions, seeds=CRITERIA["seeds"], primary="MNQ"):
+def evaluate(key, sym_sessions, seeds=CRITERIA["seeds"], primary="MNQ", pool=None):
     """Run one candidate through the stages. Returns a dict with the verdict."""
-    label, why, fn = CANDIDATES[key]
+    label, why, fn = (pool or CANDIDATES)[key]
     ss = sym_sessions[primary]
     trades = fn(primary, ss)
     is_t, val_t, hold_t = stage(trades, None, IS_END), stage(trades, IS_END, VAL_END), \
@@ -281,7 +590,9 @@ def report(r, seeds):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-dir", default=backtest.DATA_DIR)
-    ap.add_argument("--only", nargs="+", choices=list(CANDIDATES))
+    ap.add_argument("--round", type=int, choices=[2, 3], default=2,
+                    help="2 = published-rationale candidates + DTT Hybrid; 3 = popular manual setups")
+    ap.add_argument("--only", nargs="+", choices=list(CANDIDATES) + list(ROUND3))
     ap.add_argument("--seeds", type=int, default=CRITERIA["seeds"])
     args = ap.parse_args(argv)
 
@@ -295,10 +606,12 @@ def main(argv=None):
     if days[0] > pd.Timestamp("2021-01-01").date():
         print("WARNING: less than three years of design data; results will be weak. "
               "Fetch more history first.")
-    keys = args.only or list(CANDIDATES)
-    print(f"{len(keys)} pre-registered candidates, 1 MNQ each, costs included, no tuning.")
+    pool = ROUNDS[args.round]
+    keys = [k for k in (args.only or list(pool)) if k in pool]
+    print(f"Round {args.round}: {len(keys)} pre-registered candidates, 1 MNQ each, "
+          f"costs included, no tuning.")
 
-    results = [evaluate(k, sym_sessions, args.seeds) for k in keys]
+    results = [evaluate(k, sym_sessions, args.seeds, pool=pool) for k in keys]
     for r in results:
         report(r, args.seeds)
 
