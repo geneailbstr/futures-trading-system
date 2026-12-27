@@ -5,6 +5,15 @@ All notable changes to this project. Dates are when the change landed on `main`.
 ## [Unreleased]
 
 ### Added
+- **Lab round 4: 15- and 30-minute opening range breakouts** (`strategy_lab.py --round 4`).
+  Fills the gap between the 5-minute ORB (rounds 1–2) and the 60-minute Initial Balance
+  breakout (round 3). Four candidates, every setting fixed before the run:
+  - `orb15`: 09:30–09:45 range, first close outside before noon, stop at the other side, 2R
+  - `orb30`: the same with a 09:30–10:00 range
+  - `orb15_rvol`: only when the breakout bar's volume is at least 1.4x its 14-session median
+  - `orb15_mid`: stop at the range midpoint, halving the risk per trade
+
+  Same stages and criteria as round 2. The live strategy is unchanged.
 - **Lab round 3: five popular manual candle setups** (`strategy_lab.py --round 3`). These
   are the setups traders most often credit with steady wins, coded from their creators' or
   the most-cited mechanical rules, with settings fixed before the run:

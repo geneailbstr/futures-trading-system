@@ -506,7 +506,95 @@ ROUND3 = {
     "rsi2": ("Connors RSI(2) mean reversion on 5-min bars, no stop",
              "Connors & Alvarez, Short Term Trading Strategies That Work (2008)", rsi2),
 }
-ROUNDS = {2: CANDIDATES, 3: ROUND3}
+
+
+# ═════════════════════════════════════════
+# ROUND 4 — longer opening ranges (pre-registered 2026-12-27)
+# ═════════════════════════════════════════
+# The opening-range ladder so far: 5-min ORB (rounds 1-2, edge about the size
+# of costs) and the 60-min Initial Balance breakout (round 3). Round 4 fills in
+# the 15- and 30-minute ranges, the most common ORB windows in trading
+# literature (Crabel, "Day Trading with Short Term Price Patterns and Opening
+# Range Breakout", 1990). Every setting is fixed here before running:
+#
+#   Range       09:30 to 09:45 (orb15) or 09:30 to 10:00 (orb30) high/low
+#   Entry       first 5-min close outside the range before 12:00 -> next bar's
+#               open; one trade a day (late-morning breaks are where opening
+#               momentum is weakest; the same cut-off showed up in the Kalshi
+#               BTC breakout test, where breaks late in the hour paid least)
+#   Stop        the opposite side of the range
+#   Target      2x the entry-to-stop distance (2R); otherwise flat at 16:00
+#   Volume      orb15_rvol only: the breakout bar's volume must be at least
+#               1.4x the median volume of that same bar over the previous 14
+#               sessions (relative volume; the 1.4x matches the Kalshi rule)
+#   Tight stop  orb15_mid only: stop at the range midpoint, target 2R, which
+#               halves the risk per trade (Builder 25K fails at -$1,000)
+#
+# Round 1 saw the holdout year for the 5-min ORB, so for these related
+# candidates the holdout is supporting evidence, not fully fresh.
+# Run with:  python strategy_lab.py --round 4
+
+ORB_LAST_ENTRY = "12:00"
+ORB_TARGET_R4 = 2.0
+ORB_RVOL = 1.4
+ORB_RVOL_DAYS = 14
+
+
+def orb_range(sym, sess_list, rng=None, minutes=15, rvol=None, mid_stop=False):
+    """Opening range breakout on an N-minute range. See the ROUND 4 notes."""
+    trades = []
+    end = (pd.Timestamp("2000-01-01 09:30") + pd.Timedelta(minutes=minutes)).strftime("%H:%M")
+    vol_hist = {}                                    # bar time -> volumes, earlier sessions
+    for s in sess_list:
+        b = s.bars
+        t = list(b.index)
+        opening = b.loc[[x for x in t if x < end]]
+        if len(opening) >= minutes // 5:
+            hi, lo = float(opening["high"].max()), float(opening["low"].min())
+            for i, x in enumerate(t):
+                if not (end <= x < ORB_LAST_ENTRY) or i + 1 >= len(t):
+                    continue
+                c = float(b["close"].iloc[i])
+                sig = 1 if c > hi else (-1 if c < lo else 0)
+                if not sig:
+                    continue
+                if rvol is not None:
+                    past = vol_hist.get(x, [])[-ORB_RVOL_DAYS:]
+                    if len(past) < ORB_RVOL_DAYS or \
+                            float(b["volume"].iloc[i]) < rvol * statistics.median(past):
+                        break                        # first break failed the filter: no trade
+                entry = float(b["open"].iloc[i + 1])
+                far = lo if sig > 0 else hi
+                stop0 = (hi + lo) / 2 if mid_stop else far
+                d_stop = (entry - stop0) * sig
+                if d_stop <= 0:                      # opened back through the stop
+                    break
+                side = rb._pick(sig, rng)
+                stop = entry - side * d_stop
+                target = entry + side * ORB_TARGET_R4 * d_stop
+                trades.append(_manage(sym, s, i + 1, side, entry, stop, target, t[i + 1],
+                                      d_stop))
+                break
+        for x in t:
+            vol_hist.setdefault(x, []).append(float(b.loc[x, "volume"]))
+    return trades
+
+
+ROUND4 = {
+    "orb15": ("15-min ORB: first close outside 9:30-9:45 before noon, stop other side, 2R",
+              "Crabel (1990) opening range breakout; fills the gap between 5-min and 60-min",
+              lambda sym, ss, rng=None: orb_range(sym, ss, rng, 15)),
+    "orb30": ("30-min ORB: first close outside 9:30-10:00 before noon, stop other side, 2R",
+              "Crabel (1990); the other common opening-range window",
+              lambda sym, ss, rng=None: orb_range(sym, ss, rng, 30)),
+    "orb15_rvol": ("15-min ORB, breakout bar volume >= 1.4x its 14-session median",
+                   "Breaks with volume behind them (Stocks in Play; the Kalshi BTC rule)",
+                   lambda sym, ss, rng=None: orb_range(sym, ss, rng, 15, rvol=ORB_RVOL)),
+    "orb15_mid": ("15-min ORB, stop at the range midpoint, 2R",
+                  "Half the risk per trade for the Builder 25K -$1,000 limit",
+                  lambda sym, ss, rng=None: orb_range(sym, ss, rng, 15, mid_stop=True)),
+}
+ROUNDS = {2: CANDIDATES, 3: ROUND3, 4: ROUND4}
 
 
 def stage(trades, lo, hi):
@@ -581,6 +669,9 @@ def report(r, seeds):
         if r["key"] == "dtt_hybrid":
             print("   note: this design was made after round 1 had seen the holdout year, "
                   "so the holdout is supporting evidence, not proof")
+        if r["key"] in ROUND4:
+            print("   note: round 1 had seen the holdout year for the 5-min ORB, so for this "
+                  "related candidate the holdout is supporting evidence, not proof")
     else:
         print("   holdout stays sealed (did not pass design + validation)")
     for sym, s in r["context"].items():
@@ -590,9 +681,10 @@ def report(r, seeds):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-dir", default=backtest.DATA_DIR)
-    ap.add_argument("--round", type=int, choices=[2, 3], default=2,
-                    help="2 = published-rationale candidates + DTT Hybrid; 3 = popular manual setups")
-    ap.add_argument("--only", nargs="+", choices=list(CANDIDATES) + list(ROUND3))
+    ap.add_argument("--round", type=int, choices=[2, 3, 4], default=2,
+                    help="2 = published-rationale candidates + DTT Hybrid; 3 = popular manual "
+                         "setups; 4 = 15- and 30-min opening range breakouts")
+    ap.add_argument("--only", nargs="+", choices=list(CANDIDATES) + list(ROUND3) + list(ROUND4))
     ap.add_argument("--seeds", type=int, default=CRITERIA["seeds"])
     args = ap.parse_args(argv)
 

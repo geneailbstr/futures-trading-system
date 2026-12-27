@@ -164,3 +164,32 @@ of its variants after costs.
 ```bash
 python strategy_lab.py --round 3
 ```
+
+## Round 4: longer opening ranges (`strategy_lab.py --round 4`)
+
+The opening-range ladder so far: the 5-minute ORB (rounds 1 and 2, edge about
+the size of costs) and the 60-minute Initial Balance breakout (round 3). Round 4
+tests the two windows in between, the most common ones in the ORB literature
+(Toby Crabel, *Day Trading with Short Term Price Patterns and Opening Range
+Breakout*, 1990). Every setting was fixed on 27 Dec 2026, before the run:
+
+| Key | Rules as coded |
+|---|---|
+| `orb15` | Range = 09:30–09:45 high/low. First 5-min close outside it before 12:00 → enter at the next open. Stop at the opposite side of the range, target 2× the entry-to-stop distance, flat at 16:00. One trade a day. |
+| `orb30` | The same with a 09:30–10:00 range. |
+| `orb15_rvol` | `orb15`, but only if the breakout bar's volume is at least 1.4× the median volume of that same bar over the previous 14 sessions. If the first break fails the filter, no trade that day. |
+| `orb15_mid` | `orb15` with the stop at the range midpoint (half the risk per trade; Builder 25K fails at −$1,000). |
+
+Why noon and 1.4×: opening momentum is weakest late in the morning, and the
+same pattern showed up in a separate Kalshi BTC breakout test (breaks late in
+the hour paid least, breaks on 1.4×+ volume were the rule). Those two numbers
+come from that test, not from this data.
+
+Same stages and criteria as rounds 2 and 3. Round 1 saw the holdout year for
+the 5-minute ORB, so for these related candidates the holdout is supporting
+evidence, not proof. Expect rejections: the 5-minute version's edge was about
+the size of costs, and a pre-registered NQ ORB study failed out of sample.
+
+```bash
+python strategy_lab.py --round 4
+```

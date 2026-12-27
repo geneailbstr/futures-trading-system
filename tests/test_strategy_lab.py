@@ -420,3 +420,104 @@ def test_cli_round3_runs(tmp_path, capsys):
     assert "Round 3: 5 pre-registered" in out
     for key in lab.ROUND3:
         assert f"[{key}]" in out
+
+
+# ── Round 4: 15- and 30-min opening ranges ───────────────────────────────────
+
+def _orb_day(day="2026-12-01", break_at=3, break_close=102.0, after=109.0, vol=1000.0):
+    """Range 99-101 for 09:30-09:40; bar `break_at` closes at break_close; the next
+    bar opens there and later bars run to `after`."""
+    n = rb.RTH_BARS
+    o, h, l, c = [100.0] * n, [101.0] * n, [99.0] * n, [100.0] * n
+    for k in range(3, n):
+        o[k], h[k], l[k], c[k] = 100.0, 100.5, 99.5, 100.0
+    if break_at is not None:
+        o[break_at], h[break_at], l[break_at], c[break_at] = 100.0, break_close + 0.25, 100.0, \
+            break_close
+        for k in range(break_at + 1, n):
+            o[k], h[k], l[k], c[k] = break_close, break_close + 0.5, break_close - 0.5, break_close
+        k = break_at + 4
+        if k < n:
+            h[k], c[k] = after, after - 0.5
+            for j in range(k + 1, n):
+                o[j], h[j], l[j], c[j] = after - 0.5, after, after - 1.0, after - 0.5
+    return rth_day(day, c, opens=o, highs=h, lows=l, vol=vol)
+
+
+def test_orb15_long_hits_its_2r_target():
+    (t,) = lab.orb_range("MNQ", rb.sessions(_orb_day()), minutes=15)
+    assert t["side"] == "Buy" and t["entry_time"] == "09:50"        # bar after the 09:45 close
+    assert t["reason"] == "target"
+    assert t["exit"] == pytest.approx(102.0 + 2 * (102.0 - 99.0))    # stop at the range low
+
+
+def test_orb15_short_stop_is_the_range_high():
+    d = _orb_day(break_close=98.0, after=101.75)                     # breaks down, then rips up
+    (t,) = lab.orb_range("MNQ", rb.sessions(d), minutes=15)
+    assert t["side"] == "Sell" and t["reason"] == "stop"
+    assert t["exit"] == pytest.approx(101.0 + 2 * simulator.TICK_SIZE["MNQ"])
+
+
+def test_orb_no_entry_at_or_after_noon():
+    noon = 30                                                        # bar 30 starts at 12:00
+    assert lab.orb_range("MNQ", rb.sessions(_orb_day(break_at=noon)), minutes=15) == []
+    assert len(lab.orb_range("MNQ", rb.sessions(_orb_day(break_at=noon - 1)), minutes=15)) == 1
+
+
+def test_orb_inside_the_range_no_trade():
+    assert lab.orb_range("MNQ", rb.sessions(_orb_day(break_at=None)), minutes=15) == []
+
+
+def test_orb30_uses_the_whole_first_half_hour():
+    n = rb.RTH_BARS
+    o, h, l, c = [100.0] * n, [101.0] * n, [99.0] * n, [100.0] * n
+    for k in (3, 4, 5):
+        h[k] = 103.0                                                 # 09:45-09:55 push to 103
+    for k in range(6, n):
+        o[k], h[k], l[k], c[k] = 102.5, 102.75, 102.25, 102.5        # above 101, below 103
+    ss = rb.sessions(rth_day("2026-12-01", c, opens=o, highs=h, lows=l))
+    (t,) = lab.orb_range("MNQ", ss, minutes=15)
+    assert t["entry_time"] == "10:05"
+    assert lab.orb_range("MNQ", ss, minutes=30) == []
+
+
+def test_orb15_rvol_needs_14_sessions_and_a_volume_spike():
+    days = pd.bdate_range("2026-11-02", periods=15)
+    quiet = [_orb_day(d.strftime("%Y-%m-%d"), break_at=None) for d in days[:14]]
+    flat = _orb_day(days[14].strftime("%Y-%m-%d"))
+    assert lab.orb_range("MNQ", rb.sessions(frame(*quiet, flat)), minutes=15,
+                         rvol=lab.ORB_RVOL) == []                     # volume = median, < 1.4x
+    hot = flat.copy()
+    hot.iloc[3, hot.columns.get_loc("volume")] = 2000.0
+    (t,) = lab.orb_range("MNQ", rb.sessions(frame(*quiet, hot)), minutes=15, rvol=lab.ORB_RVOL)
+    assert str(t["day"]) == str(days[14].date())
+    assert lab.orb_range("MNQ", rb.sessions(frame(*quiet[:5], hot)), minutes=15,
+                         rvol=lab.ORB_RVOL) == []                     # not enough history
+
+
+def test_orb15_mid_stop_halves_the_risk():
+    (t,) = lab.orb_range("MNQ", rb.sessions(_orb_day()), minutes=15, mid_stop=True)
+    assert t["reason"] == "target"
+    assert t["exit"] == pytest.approx(102.0 + 2 * (102.0 - 100.0))   # stop at the midpoint 100
+
+
+def test_orb_random_side_mirrors_the_bracket():
+    ss = rb.sessions(_orb_day())
+    for seed in range(6):
+        trades = lab.orb_range("MNQ", ss, random.Random(seed), 15)
+        assert len(trades) == 1 and trades[0]["entry_time"] == "09:50"
+
+
+def test_round4_is_registered_separately():
+    assert set(lab.ROUND4) == {"orb15", "orb30", "orb15_rvol", "orb15_mid"}
+    assert lab.ROUNDS[4] is lab.ROUND4 and len(lab.CANDIDATES) == 8
+
+
+def test_cli_round4_runs(tmp_path, capsys):
+    for s, df in synth(days=40).items():
+        df.to_csv(tmp_path / f"{s}_5min.csv")
+    lab.main(["--data-dir", str(tmp_path), "--round", "4", "--seeds", "2"])
+    out = capsys.readouterr().out
+    assert "Round 4: 4 pre-registered" in out
+    for key in lab.ROUND4:
+        assert f"[{key}]" in out
